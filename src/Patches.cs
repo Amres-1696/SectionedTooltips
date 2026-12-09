@@ -25,27 +25,44 @@ namespace SectionedTooltips
         [HarmonyPriority(Priority.First)]
         private static void Prefix(GameItemElement __instance)
         {
-            if (Capture.Depth == 0 && Settings.Debug != null && Settings.Debug.Value)
+            try
             {
-                BasicTimer.Reset();
-                BasicTimer.Start();
+                if (Capture.Depth == 0 && Settings.Debug != null && Settings.Debug.Value)
+                {
+                    BasicTimer.Reset();
+                    BasicTimer.Start();
+                }
+                SectionedTooltipsMod.EnsureHelpers();
+                // 在 helper 运行前修好语言，这样模组 helper 写出的就是对的；每个新物品只做一次。
+                if (!ReferenceEquals(__instance, checkedItem))
+                {
+                    checkedItem = __instance;
+                    Relocalize.Check();
+                }
             }
-            SectionedTooltipsMod.EnsureHelpers();
-            // 在 helper 运行前修好语言，这样模组 helper 写出的就是对的；每个新物品只做一次。
-            if (!ReferenceEquals(__instance, checkedItem))
-            {
-                checkedItem = __instance;
-                Relocalize.Check();
-            }
-            Capture.Push(__instance);
+            catch { }
+            try { Capture.Push(__instance); }
+            catch { }
         }
 
         // 在 finalizer 里排版：它在所有模组的 postfix 之后运行，不管加载顺序，其他模组 postfix 加的文本都能一起排版。
         [HarmonyPriority(Priority.Last)]
         private static Exception Finalizer(Exception __exception, GameItemElement __instance, RichTextBuilder __result)
         {
-            if (__exception == null) Arrange(__instance, __result);
-            Capture.Pop();
+            try
+            {
+                if (__exception == null) Arrange(__instance, __result);
+            }
+            catch (Exception e)
+            {
+                try { Fuse.Fail(Fuse.LayoutKey, e); }
+                catch { }
+            }
+            finally
+            {
+                try { Capture.Pop(); }
+                catch { }
+            }
             return __exception;
         }
 
@@ -87,30 +104,37 @@ namespace SectionedTooltips
     {
         private static void Prefix(RichTextBuilder __instance, out int __state)
         {
-            __state = Capture.BarStart(__instance);
+            try { __state = Capture.BarStart(__instance); }
+            catch { __state = -1; }
         }
 
         private static void Postfix(RichTextBuilder __instance, float ratio, RenderHandler.ColorPalette color, RenderHandler.ColorPalette backgroundColor, int __state)
         {
-            Capture.BarEnd(__instance, __state, ratio, color, backgroundColor);
+            if (__state < 0) return;
+            try { Capture.BarEnd(__instance, __state, ratio, color, backgroundColor); }
+            catch { }
         }
     }
 
     [HarmonyPatch(typeof(GameItemElement), "GetTooltip")]
     internal static class GetTooltipPatch
     {
+        [HarmonyPriority(Priority.Last)]
         private static void Postfix(GameItemElement __instance, RichText __result)
         {
-            Overlay.Note(__instance, __result);
+            try { Overlay.Note(__instance, __result); }
+            catch { }
         }
     }
 
     [HarmonyPatch(typeof(GameItemElement), "GetTooltipAdvanced")]
     internal static class GetTooltipAdvancedPatch
     {
+        [HarmonyPriority(Priority.Last)]
         private static void Postfix(GameItemElement __instance, RichText __result)
         {
-            Overlay.Note(__instance, __result);
+            try { Overlay.Note(__instance, __result); }
+            catch { }
         }
     }
 
@@ -119,17 +143,24 @@ namespace SectionedTooltips
     {
         private static void Postfix(RichTextElement __instance)
         {
-            Overlay.AlignLayers(__instance);
+            try { Overlay.AlignLayers(__instance); }
+            catch { }
         }
     }
 
     [HarmonyPatch(typeof(OverlayHandler), "ShowTooltip", new Type[] { typeof(Vector2), typeof(Vector2), typeof(RichText), typeof(int) })]
     internal static class ShowTooltipPatch
     {
+        // 先于其他模组（如 Item Details 的 TypeBadge / ContentsGrid）激活并定位估价单，避免它们读到空或旧的锚点。
+        [HarmonyPriority(Priority.First)]
         private static void Postfix(OverlayHandler __instance, RichText richText, Vector2 __0)
         {
-            Overlay.Cursor = __0;
-            Overlay.OnShow(__instance, richText);
+            try
+            {
+                Overlay.Cursor = __0;
+                Overlay.OnShow(__instance, richText);
+            }
+            catch { }
         }
     }
 
@@ -140,8 +171,12 @@ namespace SectionedTooltips
     {
         private static void Postfix(GameItemElement __instance, ref bool __result)
         {
-            if (__result) Expand.Poll(__instance);
-            if (__result && Expand.Concealed) __result = false;
+            try
+            {
+                if (__result) Expand.Poll(__instance);
+                if (__result && Expand.Concealed) __result = false;
+            }
+            catch { }
         }
     }
 

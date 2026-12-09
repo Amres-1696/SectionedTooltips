@@ -39,6 +39,7 @@ internal static class HeadlessTests
         PercentLists();
         TrailingPercents();
         NameNumbers();
+        ConditionDedup();
     }
 
     // ---------------------------------------------------------------- 用例
@@ -113,6 +114,18 @@ internal static class HeadlessTests
         Check(TextRules.ReadFraction("耐久度 311/400", true, "耐久度 ", "/", out a, out b) && a == 311f && b == 400f, "按模板读");
         Check(TextRules.ReadFraction("耐久度 0/400（已耗尽）", true, "耐久度 ", "/", out a, out b) && b == 400f, "模板读法忽略末尾注解");
         Check(TextRules.ReadFraction("其它行 311/400", true, "耐久度 ", "/", out a, out b), "模板对不上时退回通用规则");
+
+        // 末尾括号里的分数（物品详情伪装耐久度注解等）。
+        Check(TextRules.ParenFraction("150/400（显示 400/400）", out a, out b) && a == 400f && b == 400f, "括号分数：中文带前缀");
+        Check(TextRules.ParenFraction("（显示 400/400）", out a, out b) && a == 400f && b == 400f, "括号分数：纯中文括号");
+        Check(TextRules.ParenFraction("150/400 (shown 400/400)", out a, out b) && a == 400f && b == 400f, "括号分数：英文带前缀");
+        Check(TextRules.ParenFraction("(shown 400/400)", out a, out b) && a == 400f && b == 400f, "括号分数：纯英文括号");
+        Check(TextRules.ParenFraction("(400/400)", out a, out b) && a == 400f && b == 400f, "括号分数：纯分数括号");
+        Check(!TextRules.ParenFraction("400/400", out a, out b), "括号分数：无括号返回 false");
+        Check(!TextRules.ParenFraction("150/400 (no fraction)", out a, out b), "括号分数：括号里无分数返回 false");
+        Check(!TextRules.ParenFraction("150/400（已耗尽）", out a, out b), "括号分数：中文括号无分数返回 false");
+        Check(!TextRules.ParenFraction("150/400 (shown 400/0)", out a, out b), "括号分数：分母为 0 返回 false");
+        Check(!TextRules.ParenFraction(null, out a, out b) && !TextRules.ParenFraction("", out a, out b), "括号分数：空串返回 false");
     }
 
     private static void Templates()
@@ -237,6 +250,140 @@ internal static class HeadlessTests
         Check(!TextRules.TrailingPercent("收获后仍会存活，并再次结果。 收获数量 -25%", out label, out value), "句子不认");
         Check(!TextRules.TrailingPercent("复杂度：+2", out label, out value), "没有百分比不认");
         Check(!TextRules.TrailingPercent("+25%", out label, out value), "只有百分比没有名字不认");
+    }
+
+    /// 滤水器标签行挪进状态节后，与物品详情或原版耐久度行重复时只保留正式那一条。
+    private static void ConditionDedup()
+    {
+        RowOptions zh = new RowOptions();
+        zh.Ticket = true;
+        zh.MaxChars = 46;
+        zh.FractionBars = true;
+        zh.TemplateKnown = true;
+        zh.TemplatePrefix = "耐久度 ";
+        zh.TemplateMid = "/";
+
+        RowOptions en = new RowOptions();
+        en.Ticket = true;
+        en.MaxChars = 46;
+        en.FractionBars = true;
+        en.TemplateKnown = true;
+        en.TemplatePrefix = "Durability ";
+        en.TemplateMid = "/";
+
+        // 中文精确重复（中间隔了别的节，验证先合并再去重）
+        List<Line> lines = new List<Line>();
+        lines.Add(MakeLine(Sections.Label, "[标签] 耐久度 400/400"));
+        lines.Add(MakeLine(Sections.Info, "重量：1 kg"));
+        lines.Add(MakeLine(Sections.Condition, "耐久度：400/400"));
+        Block cond = FindBlock(Layout.Group(lines, zh), Sections.Condition);
+        Check(cond != null && cond.Rows.Count == 1 && !cond.Rows[0].FromLabel && cond.Rows[0].Plain == "耐久度",
+            "滤水器中文精确重复：只保留耐久度行");
+
+        // 中文伪装耐久度揭示（真实耐久度 + 括号里显示值；反向顺序也一样去重）
+        lines = new List<Line>();
+        lines.Add(MakeLine(Sections.Label, "[标签] 耐久度 400/400"));
+        lines.Add(MakeLine(Sections.Condition, "真实耐久度：150/400（显示 400/400）"));
+        cond = FindBlock(Layout.Group(lines, zh), Sections.Condition);
+        Check(cond != null && cond.Rows.Count == 1 && !cond.Rows[0].FromLabel && cond.Rows[0].Plain == "真实耐久度",
+            "滤水器中文伪装揭示：只保留真实耐久度行");
+
+        lines = new List<Line>();
+        lines.Add(MakeLine(Sections.Condition, "真实耐久度：150/400（显示 400/400）"));
+        lines.Add(MakeLine(Sections.Label, "[标签] 耐久度 400/400"));
+        cond = FindBlock(Layout.Group(lines, zh), Sections.Condition);
+        Check(cond != null && cond.Rows.Count == 1 && !cond.Rows[0].FromLabel && cond.Rows[0].Plain == "真实耐久度",
+            "滤水器中文伪装揭示（反向顺序）：只保留真实耐久度行");
+
+        // 英文精确重复
+        lines = new List<Line>();
+        lines.Add(MakeLine(Sections.Label, "[Label] Durability 400/400"));
+        lines.Add(MakeLine(Sections.Condition, "Durability: 400/400"));
+        cond = FindBlock(Layout.Group(lines, en), Sections.Condition);
+        Check(cond != null && cond.Rows.Count == 1 && !cond.Rows[0].FromLabel && cond.Rows[0].Plain == "Durability",
+            "滤水器英文精确重复：只保留 Durability 行");
+
+        // 英文伪装耐久度揭示
+        lines = new List<Line>();
+        lines.Add(MakeLine(Sections.Label, "[Label] Durability 400/400"));
+        lines.Add(MakeLine(Sections.Condition, "True durability: 150/400 (shown 400/400)"));
+        cond = FindBlock(Layout.Group(lines, en), Sections.Condition);
+        Check(cond != null && cond.Rows.Count == 1 && !cond.Rows[0].FromLabel && cond.Rows[0].Plain == "True durability",
+            "滤水器英文伪装揭示：只保留 True durability 行");
+
+        // 原版带进度条的耐久度行（条后裸分数 & 条后括号分数）
+        lines = new List<Line>();
+        lines.Add(MakeLine(Sections.Label, "[标签] 耐久度 400/400"));
+        lines.Add(MakeBarLine(Sections.Condition, "耐久度 ", 1f, " 400/400"));
+        cond = FindBlock(Layout.Group(lines, zh), Sections.Condition);
+        Check(cond != null && cond.Rows.Count == 1 && !cond.Rows[0].FromLabel && cond.Rows[0].Plain == "耐久度",
+            "原版带进度条的耐久度（裸分数）：去掉重复标签行");
+
+        lines = new List<Line>();
+        lines.Add(MakeLine(Sections.Label, "[标签] 耐久度 400/400"));
+        lines.Add(MakeBarLine(Sections.Condition, "耐久度 ", 1f, " (400/400)"));
+        cond = FindBlock(Layout.Group(lines, zh), Sections.Condition);
+        Check(cond != null && cond.Rows.Count == 1 && !cond.Rows[0].FromLabel && cond.Rows[0].Plain == "耐久度",
+            "原版带进度条的耐久度（括号分数）：去掉重复标签行");
+
+        // 不匹配的分数（不同上限）：标签行必须保留
+        lines = new List<Line>();
+        lines.Add(MakeLine(Sections.Label, "[标签] 耐久度 400/400"));
+        lines.Add(MakeLine(Sections.Condition, "电量：50/100"));
+        cond = FindBlock(Layout.Group(lines, zh), Sections.Condition);
+        Check(cond != null && cond.Rows.Count == 2 && cond.Rows[0].FromLabel,
+            "不同上限的状态行不误删标签行");
+
+        // 括号分数相同但主分母不同：标签行保留
+        lines = new List<Line>();
+        lines.Add(MakeLine(Sections.Label, "[标签] 耐久度 400/400"));
+        lines.Add(MakeLine(Sections.Condition, "真实耐久度：150/500（显示 400/400）"));
+        cond = FindBlock(Layout.Group(lines, zh), Sections.Condition);
+        Check(cond != null && cond.Rows.Count == 2 && cond.Rows[0].FromLabel,
+            "主分母不同时不误删标签行");
+
+        // 只有标签耐久度行、没有其他耐久度行：保留标签行
+        lines = new List<Line>();
+        lines.Add(MakeLine(Sections.Label, "[标签] 耐久度 311/400"));
+        cond = FindBlock(Layout.Group(lines, zh), Sections.Condition);
+        Check(cond != null && cond.Rows.Count == 1 && cond.Rows[0].FromLabel && cond.Rows[0].Plain == "[标签]",
+            "只有标签耐久度行时保留");
+    }
+
+    private static Line MakeLine(string key, string text)
+    {
+        Line l = new Line();
+        l.Key = key;
+        l.Plain = text;
+        Seg s = new Seg();
+        s.Text = text;
+        l.Segs.Add(s);
+        return l;
+    }
+
+    private static Line MakeBarLine(string key, string label, float ratio, string suffix)
+    {
+        Line l = new Line();
+        l.Key = key;
+        l.Plain = label + suffix;
+        Seg s0 = new Seg();
+        s0.Text = label;
+        l.Segs.Add(s0);
+        Seg bar = new Seg();
+        bar.Text = "        ";
+        bar.Bar = new BarMark();
+        bar.Bar.Ratio = ratio;
+        l.Segs.Add(bar);
+        Seg s2 = new Seg();
+        s2.Text = suffix;
+        l.Segs.Add(s2);
+        return l;
+    }
+
+    private static Block FindBlock(List<Block> blocks, string key)
+    {
+        for (int i = 0; i < blocks.Count; i++) if (blocks[i].Key == key) return blocks[i];
+        return null;
     }
 
     // ---------------------------------------------------------------- 回放

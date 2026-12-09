@@ -465,6 +465,13 @@ namespace SectionedTooltips
             need = Mathf.Max(need, GridWidth(c, r));
             float min = Mathf.Round(c.M.Line * 11f), max = Mathf.Round(c.M.Line * 17f + LabelExtra(c));
             float w = Mathf.Clamp(need + 2f * c.Pad, min, max);
+            // 液体成分的数字列（“7536.374 ml  99.00%”）不适合折行，允许单子像长文本一样放宽到 TextMaxLines。
+            float numMax = Mathf.Round(c.M.Line * TextMaxLines);
+            foreach (KeyValuePair<Block, NumCols> kv in c.Nums)
+            {
+                if (kv.Value != null)
+                    w = Mathf.Max(w, Mathf.Min(ValueX(c) + BarW(c) + c.Gap + kv.Value.Width + c.Pad, numMax));
+            }
             float widest = Mathf.Round(c.M.Line * NameMaxLines);
 
             // 长名字会把单子撑宽，比正文允许的更宽，而不是折成两行。偏移和 Title 一样，多一个像素，免得取整把最后一个字挤出去。
@@ -589,7 +596,7 @@ namespace SectionedTooltips
             if (sep.Length == 1 && sep[0] < 128) sep += " ";
             string text = string.Format(SectionedTooltipsMod.L("fold_view"), string.Join(sep, c.Folded.ToArray()));
             float x = c.Pad + kw + c.Gap;
-            TextMeshProUGUI t = Text(c, size, Tint(text, InkSoft), Color.white, c.W - c.Pad - x);
+            TextMeshProUGUI t = Text(c, size, Tint(text, InkSoft), Color.white, Mathf.Max(size * 2f, c.W - c.Pad - x));
             Ui.Move(t.rectTransform, x, y);
             return y + Mathf.Max(kh, t.rectTransform.sizeDelta.y);
         }

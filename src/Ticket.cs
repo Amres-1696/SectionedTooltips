@@ -44,6 +44,11 @@ namespace SectionedTooltips
         private static GameItemElement waitingItem;
         private static CanvasGroup faded;
         private static RectTransform fadedWin;
+        private static Canvas rootCanvas;
+        private static Canvas parentCanvas;
+        private static RectTransform parentCanvasOwner;
+        private static PackSlip lastPack;
+        private static bool lastPackRight;
         private static readonly Vector3[] corners = new Vector3[4];
 
         /// 当前估价单的根；交给 Item Details 当 tooltip 锚点用，没显示时返回 null。
@@ -91,13 +96,14 @@ namespace SectionedTooltips
             bool fresh = EnsureRoot(parent, win);
             bool hidden = fresh || !root.gameObject.activeSelf;
             // 构建前先激活：TextMeshPro 只给激活状态的文字排版和测量。
-            root.gameObject.SetActive(true);
+            if (!root.gameObject.activeSelf) root.gameObject.SetActive(true);
+            SyncRootCanvas(parent);
             DevBeforeShow(tmp, item, parent, win);
             bool full = Expand.Full;
             bool current = !fresh && card != null && ReferenceEquals(builtFor, r) && ReferenceEquals(builtItem, item) && builtFull == full;
             if (!current && (Reuse(r, item, full) || BuildNow(item, hidden)))
             {
-                if (!ReferenceEquals(builtFor, r) || !ReferenceEquals(builtItem, item) || builtFull != full)
+                if (card == null || !ReferenceEquals(builtFor, r) || !ReferenceEquals(builtItem, item) || builtFull != full)
                 {
                     // 窗口的高和宽换成卡片单位：比窗口高的单子分栏，分栏后比窗口宽的整张缩小（见 BuildCard）。
                     float sy = Mathf.Abs(root.localScale.y), sx = Mathf.Abs(root.localScale.x);
@@ -105,6 +111,7 @@ namespace SectionedTooltips
                     Build(tmp, r, item, full, sy > 0f ? screen.height / sy : float.MaxValue, sx > 0f ? screen.width / sx : float.MaxValue);
                 }
             }
+            if (card != null && !card.gameObject.activeSelf) card.gameObject.SetActive(true);
             Position(parent, win);
             Raise();
             Fade(win);
@@ -119,11 +126,18 @@ namespace SectionedTooltips
             }
             if (faded != null) faded.alpha = 1f;
             faded = null;
+            fadedWin = null;
         }
 
         /// 把游戏自己的 tooltip 窗口淡出（它照常排版、跟着鼠标）。
         private static void Fade(RectTransform win)
         {
+            if (faded != null && !ReferenceEquals(fadedWin, win))
+            {
+                faded.alpha = 1f;
+                faded = null;
+                fadedWin = null;
+            }
             // 显示期间每帧都要：只有窗口换了才重新取它的 CanvasGroup。
             CanvasGroup cg = faded != null && ReferenceEquals(fadedWin, win) ? faded : win.GetComponent<CanvasGroup>();
             if (cg == null) cg = win.gameObject.AddComponent<CanvasGroup>();
@@ -138,7 +152,9 @@ namespace SectionedTooltips
             if (root == null || root.parent != parent)
             {
                 if (root != null) UnityEngine.Object.Destroy(root.gameObject);
-                GameObject go = new GameObject("SectionedTooltipsTicket", typeof(RectTransform));
+                // 独立 Canvas（overrideSorting，不挂 GraphicRaycaster）：叠在原版 tooltip 之上，
+                // 不再每帧和 tooltipWindow.ToFront(true) 互抢 sibling 导致整张父 Canvas 重建。
+                GameObject go = new GameObject("SectionedTooltipsTicket", typeof(RectTransform), typeof(Canvas), typeof(CanvasGroup));
                 go.layer = win.gameObject.layer;
                 root = (RectTransform)go.transform;
                 root.SetParent(parent, false);
@@ -146,17 +162,52 @@ namespace SectionedTooltips
                 root.anchorMax = new Vector2(0.5f, 0.5f);
                 root.pivot = new Vector2(0f, 1f);
                 root.sizeDelta = Vector2.zero;
+                rootCanvas = go.GetComponent<Canvas>();
+                parentCanvas = null;
+                parentCanvasOwner = null;
+                CanvasGroup cg = go.GetComponent<CanvasGroup>();
+                if (cg != null)
+                {
+                    cg.interactable = false;
+                    cg.blocksRaycasts = false;
+                }
                 card = null;
+                pack = null;
+                builtFor = null;
+                builtItem = null;
+                lastPack = null;
+                cachedBadge = null;
+                badgeMissParent = null;
+                badgeMissChildCount = -1;
                 slips.Clear(); // 它们的卡片跟着旧根节点一起没了
                 spareTexts.Clear(); // 复用的文字也一样
                 fresh = true;
             }
+            SyncRootCanvas(parent);
             // 玩家的缩放设置叠在游戏自己的 UI 缩放上。
             Vector3 scale = win.localScale * Settings.ScaleFactor;
             // 估价单按这个大小构建（Build 用 ScaleFactor 量）；大小改了会加 Settings.Version。
-            root.localScale = scale;
-            root.localRotation = Quaternion.identity;
+            if (root.localScale != scale) root.localScale = scale;
+            if (root.localRotation != Quaternion.identity) root.localRotation = Quaternion.identity;
             return fresh;
+        }
+
+        private static void SyncRootCanvas(RectTransform parent)
+        {
+            if (rootCanvas == null || parent == null) return;
+            if (parentCanvas == null || !ReferenceEquals(parentCanvasOwner, parent))
+            {
+                Canvas p = parent.GetComponentInParent<Canvas>();
+                Canvas r = p != null ? (p.overrideSorting ? p : p.rootCanvas) : null;
+                parentCanvas = r != null ? r : p;
+                parentCanvasOwner = parent;
+            }
+            if (parentCanvas == null) return;
+            int targetLayer = parentCanvas.sortingLayerID;
+            int targetOrder = parentCanvas.sortingOrder + 1;
+            if (!rootCanvas.overrideSorting) rootCanvas.overrideSorting = true;
+            if (rootCanvas.sortingLayerID != targetLayer) rootCanvas.sortingLayerID = targetLayer;
+            if (rootCanvas.sortingOrder != targetOrder) rootCanvas.sortingOrder = targetOrder;
         }
 
         private static void Position(RectTransform parent, RectTransform win)
@@ -185,8 +236,10 @@ namespace SectionedTooltips
             RectTransform badge = Badge();
             if (badge != null)
             {
-                float ps = Mathf.Abs(parent.lossyScale.y), ws = Mathf.Abs(win.lossyScale.y);
-                if (ps > 0f && ws > 0f) above = (badge.rect.height + BadgeGap) * ws / ps;
+                float ps = Mathf.Abs(parent.lossyScale.y);
+                float bs = Mathf.Abs(badge.lossyScale.y);
+                if (bs <= 0f) bs = Mathf.Abs(win.lossyScale.y);
+                if (ps > 0f && bs > 0f) above = (badge.rect.height + BadgeGap) * bs / ps;
             }
             // 装箱单挂在离鼠标远的那一边，不盖住鼠标和正在看的物品；那边放不下就换另一边，两边都放不下时整组往里挪。
             bool right = !mouseRight;
@@ -199,27 +252,86 @@ namespace SectionedTooltips
             if (x + w + rightW > screen.xMax) x = screen.xMax - w - rightW;
             if (x - leftW < screen.xMin) x = screen.xMin + leftW;
             if (y - h < screen.yMin) y = screen.yMin + h;
-            PlacePacking(right);
+            if (pack != null && pack.Root != null)
+            {
+                if (!ReferenceEquals(pack, lastPack) || right != lastPackRight)
+                {
+                    PlacePacking(right);
+                    lastPack = pack;
+                    lastPackRight = right;
+                }
+            }
+            else
+            {
+                lastPack = null;
+            }
             if (y + above > screen.yMax) y = screen.yMax - above;
-            root.localPosition = new Vector3(Mathf.Round(x), Mathf.Round(y), 0f);
+            Vector3 next = new Vector3(Mathf.Round(x), Mathf.Round(y), 0f);
+            if ((root.localPosition - next).sqrMagnitude > 0.01f) root.localPosition = next;
         }
 
         // Item Details 会把“[机器]”那行换成一排彩色标签，画在锚点上方。我们把估价单的根注册成了
         // tooltip_anchor，位置由它自己摆；这里只按名字找到它，量个高度给上方留出空间。
         private const string BadgeName = "ItemDetailsTypeBadge";
         private const float BadgeGap = 4f; // Item Details 在窗口上方留的间距，窗口单位
+        private static Transform cachedBadge;
+        private static Transform badgeMissParent;
+        private static int badgeMissChildCount = -1;
+        private static int badgeMissFrame = -100;
 
         private static RectTransform Badge()
         {
-            if (root == null || root.parent == null) return null;
-            Transform t = root.parent.Find(BadgeName);
-            return t != null && t.gameObject.activeInHierarchy ? t as RectTransform : null;
+            if (root == null) return null;
+            RectTransform viaSlot = Compat.TooltipBadge();
+            if (viaSlot != null)
+            {
+                cachedBadge = viaSlot;
+                return viaSlot;
+            }
+            Transform parent = root.parent;
+            if (cachedBadge != null && cachedBadge.parent != root && cachedBadge.parent != parent)
+                cachedBadge = null;
+            if (cachedBadge != null && !cachedBadge.gameObject.activeInHierarchy && cachedBadge.parent != root)
+            {
+                Transform underRoot = root.Find(BadgeName);
+                if (underRoot != null) cachedBadge = underRoot;
+            }
+            if (cachedBadge == null)
+            {
+                // ItemDetails.TypeBadge.BuildChips(Ticket.Card) 把标签挂在 Ticket.Card.parent 也就是 root 下；
+                // 兼容早期或回退情况，也查 root.parent。
+                cachedBadge = root.Find(BadgeName);
+                if (cachedBadge == null && parent != null)
+                {
+                    int frame = Time.frameCount;
+                    int count = parent.childCount;
+                    if (!ReferenceEquals(parent, badgeMissParent) || count != badgeMissChildCount || frame - badgeMissFrame >= 30)
+                    {
+                        cachedBadge = parent.Find(BadgeName);
+                        if (cachedBadge == null)
+                        {
+                            badgeMissParent = parent;
+                            badgeMissChildCount = count;
+                            badgeMissFrame = frame;
+                        }
+                    }
+                }
+            }
+            return cachedBadge != null && cachedBadge.gameObject.activeInHierarchy ? cachedBadge as RectTransform : null;
         }
 
-        /// 把估价单提到最上层。Item Details 的标签和内容物浮窗自己贴锚点，这里不再动它们。
+        /// 把估价单提到最上层。有了独立 overrideSorting Canvas 后不再动父级 sibling；只确保挂在 root 下的分类标签在卡片之上。
         private static void Raise()
         {
-            if (root != null) root.SetAsLastSibling();
+            if (root == null) return;
+            if (rootCanvas == null || !rootCanvas.overrideSorting)
+            {
+                Transform p = root.parent;
+                if (p != null && root.GetSiblingIndex() != p.childCount - 1) root.SetAsLastSibling();
+            }
+            RectTransform badge = Badge();
+            if (badge != null && badge.parent == root && badge.GetSiblingIndex() < root.childCount - 1)
+                badge.SetAsLastSibling();
         }
 
         /// 如果这个排版和物品有存好的估价单，就显示它。

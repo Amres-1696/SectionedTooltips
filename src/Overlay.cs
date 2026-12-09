@@ -20,6 +20,7 @@ namespace SectionedTooltips
         internal static Vector2? Cursor;
         private static LayoutResult pendingResult;
         private static GameItemElement pendingItem;
+        private static int pendingFrame = -10;
 
         private static RectTransform root;
         private static TMP_Text rootText;
@@ -64,14 +65,40 @@ namespace SectionedTooltips
 
         internal static void Note(GameItemElement item, RichText text)
         {
-            if (text != null && ReferenceEquals(Layout.LastItem, item) && Layout.LastResult != null && !Replaced(item))
+            // 嵌套构建（如容器内部物品）不覆盖外层正在显示的 tooltip 状态。
+            if (Capture.Depth > 0) return;
+            if (text != null && item != null && ReferenceEquals(Layout.LastItem, item) && Layout.LastResult != null && !Replaced(item))
             {
                 pendingText = text;
                 pendingResult = Layout.LastResult;
                 pendingItem = item;
+                pendingFrame = Time.frameCount;
                 if (!Settings.IsTicket && Settings.On(Settings.Enabled) && !Fuse.IsOpen(Fuse.LayoutKey)) EvenLines(text);
             }
-            else pendingText = null;
+            else if (text != null && item != null && ReferenceEquals(pendingItem, item) && pendingResult != null
+                && pendingText != null && !Replaced(item) && SameRichText(pendingText, text))
+            {
+                // 其他模组缓存或跳过 GetTooltipBasic 时，同一物品内容未变则保留已有排版，避免闪烁回原版。
+                pendingText = text;
+                pendingFrame = Time.frameCount;
+                if (!Settings.IsTicket && Settings.On(Settings.Enabled) && !Fuse.IsOpen(Fuse.LayoutKey)) EvenLines(text);
+            }
+            else
+            {
+                pendingText = null;
+                pendingResult = null;
+                pendingItem = null;
+                pendingFrame = -10;
+            }
+        }
+
+        private static bool SameRichText(RichText a, RichText b)
+        {
+            if (ReferenceEquals(a, b)) return true;
+            if (a == null || b == null) return false;
+            if (string.IsNullOrEmpty(a.nakedText) || string.IsNullOrEmpty(b.nakedText)) return false;
+            try { return a.QuickEquals(b); }
+            catch { return false; }
         }
 
         /// 经典风格的分节底条画在单独一层文字上（RichTextElement 的 textBackgroundNode），和正文各排各的行。
@@ -128,6 +155,7 @@ namespace SectionedTooltips
                     TMP_Text t = LayerText(e, i);
                     if (t == null) continue;
                     RectTransform rt = t.rectTransform;
+                    if (rt == null) continue;
                     rt.anchoredPosition = rt.anchoredPosition + new Vector2(0f, alignDy);
                 }
             }
@@ -169,7 +197,7 @@ namespace SectionedTooltips
 
         private static TMP_Text LayerText(RichTextElement e, int i)
         {
-            if (layerNodes[i] == null) return null;
+            if (e == null || layerNodes == null || i < 0 || i >= layerNodes.Length || layerNodes[i] == null) return null;
             TreeNodeRender node = layerNodes[i].GetValue(e) as TreeNodeRender;
             return node != null ? node.text : null;
         }
@@ -178,16 +206,21 @@ namespace SectionedTooltips
         /// 顺便量方块字该抬多高（见 boxLift），下一次排的字用新值。
         private static float LayerOffset(TMP_Text fg, TMP_Text bg)
         {
+            if (fg == null || bg == null) return 0f;
             // 鼠标从空处移到物品上时，Validate 在窗口激活之前跑：不加 true 的话 TMP 不排未激活的字，量到的是上一段文字。
             fg.ForceMeshUpdate(true);
             bg.ForceMeshUpdate(true);
             TMP_TextInfo bi = bg.textInfo, fi = fg.textInfo;
-            for (int i = 0; i < bi.characterCount; i++)
+            if (bi == null || fi == null || bi.characterInfo == null || bi.lineInfo == null || fi.lineInfo == null) return 0f;
+            int charCount = Math.Min(bi.characterCount, bi.characterInfo.Length);
+            int fiLines = Math.Min(fi.lineCount, fi.lineInfo.Length);
+            int biLines = Math.Min(bi.lineCount, bi.lineInfo.Length);
+            for (int i = 0; i < charCount; i++)
             {
                 TMP_CharacterInfo bc = bi.characterInfo[i];
                 if (!bc.isVisible || bc.character != '\u2588') continue;
                 int line = bc.lineNumber;
-                if (line >= fi.lineCount || line >= bi.lineCount) return 0f;
+                if (line < 0 || line >= fiLines || line >= biLines) return 0f;
                 float bgBase = bi.lineInfo[line].baseline;
                 MeasureLift(fg, bg.text, (bc.topLeft.y + bc.bottomLeft.y) * 0.5f - bgBase);
 #if DEVDUMP
@@ -285,14 +318,27 @@ namespace SectionedTooltips
         {
             try
             {
-                if (text == null || !ReferenceEquals(text, pendingText) || !Settings.On(Settings.Enabled))
+                if (handler == null || text == null || !Settings.On(Settings.Enabled))
+                {
+                    Hide();
+                    return;
+                }
+                bool matched = ReferenceEquals(text, pendingText);
+                if (!matched && pendingText != null && pendingItem != null && pendingResult != null)
+                {
+                    int age = Time.frameCount - pendingFrame;
+                    if (age >= 0 && age <= 2 && SameRichText(pendingText, text)) matched = true;
+                }
+                if (!matched)
                 {
                     Hide();
                     return;
                 }
                 LayoutResult r = pendingResult;
-                TMP_Text tmp = r != null ? TooltipText(handler) : null;
-                if (tmp == null)
+                GameItemElement item = pendingItem;
+                PixelWindow win = handler.GetTooltipWindow();
+                TMP_Text tmp = r != null && win != null ? TooltipText(handler) : null;
+                if (tmp == null || tmp.rectTransform == null)
                 {
                     Hide();
                     return;
@@ -301,7 +347,7 @@ namespace SectionedTooltips
                 {
                     HideInline();
                     Panels.Hide();
-                    Ticket.Show(handler.GetTooltipWindow(), tmp, r, pendingItem);
+                    Ticket.Show(win, tmp, r, item);
                     return;
                 }
                 Ticket.Hide();
@@ -310,11 +356,11 @@ namespace SectionedTooltips
 #endif
                 if (r.Bars.Count == 0 && r.IconLine < 0) HideInline();
                 // 之后窗口布局可能改变文字矩形的大小；变了就重新测。
-                else if (!(root != null && root.gameObject.activeSelf && ReferenceEquals(r, shownResult)
-                    && ReferenceEquals(pendingItem, shownItem) && ReferenceEquals(tmp, rootText)
+                else if (!(root != null && root.gameObject != null && root.gameObject.activeSelf && ReferenceEquals(r, shownResult)
+                    && ReferenceEquals(item, shownItem) && rootText != null && ReferenceEquals(tmp, rootText)
                     && tmp.rectTransform.rect.size == shownSize))
-                    Build(tmp, r, pendingItem);
-                Panels.Show(handler.GetTooltipWindow(), tmp, r, pendingItem);
+                    Build(tmp, r, item);
+                Panels.Show(win, tmp, r, item);
             }
             catch (Exception e)
             {
@@ -331,21 +377,26 @@ namespace SectionedTooltips
         internal static void Hide()
         {
             replacedItem = null;
-            HideInline();
-            Panels.Hide();
-            Ticket.Hide();
+            pendingText = null;
+            pendingResult = null;
+            pendingItem = null;
+            pendingFrame = -10;
+            try { HideInline(); } catch { }
+            try { Panels.Hide(); } catch { }
+            try { Ticket.Hide(); } catch { }
         }
 
         private static void HideInline()
         {
             shownResult = null;
             shownItem = null;
-            if (root != null) root.gameObject.SetActive(false);
+            if (root != null && root.gameObject != null) root.gameObject.SetActive(false);
         }
 
         /// 把 sprite 装进 w×h 后的大小；放大时取整数倍。
         internal static void Fit(Sprite sprite, float w, float h, out float outW, out float outH)
         {
+            if (sprite == null) { outW = outH = 0f; return; }
             float sw = sprite.rect.width, sh = sprite.rect.height;
             if (sw <= 0f || sh <= 0f || w <= 0f || h <= 0f) { outW = outH = 0f; return; }
             float scale = Mathf.Min(w / sw, h / sh);
@@ -367,10 +418,12 @@ namespace SectionedTooltips
 
         private static void Build(TMP_Text tmp, LayoutResult r, GameItemElement item)
         {
+            if (tmp == null || tmp.rectTransform == null || r == null) return;
             EnsureRoot(tmp);
             used = 0;
             tmp.ForceMeshUpdate();
             TMP_TextInfo ti = tmp.textInfo;
+            if (ti == null) return;
             Rect rect = tmp.rectTransform.rect;
             originX = rect.xMin;
             originY = rect.yMax;
@@ -395,12 +448,13 @@ namespace SectionedTooltips
 
         private static void DrawIcon(TMP_TextInfo ti, LayoutResult r, Sprite icon)
         {
-            if (r.IconLine + 1 >= ti.lineCount || r.IconChars <= 0) return;
+            if (ti == null || ti.lineInfo == null || ti.characterInfo == null || icon == null) return;
+            if (r.IconLine < 0 || r.IconLine + 1 >= ti.lineCount || r.IconLine + 1 >= ti.lineInfo.Length || r.IconChars <= 0) return;
             TMP_LineInfo a = ti.lineInfo[r.IconLine];
             TMP_LineInfo b = ti.lineInfo[r.IconLine + 1];
             int first = a.firstCharacterIndex;
             int last = first + r.IconChars - 1;
-            if (first < 0 || last >= ti.characterCount) return;
+            if (first < 0 || last >= ti.characterCount || last >= ti.characterInfo.Length) return;
 
             float left = ti.characterInfo[first].origin;
             float roomW = ti.characterInfo[last].xAdvance - left - 4f; // 名字前面留一点空隙
@@ -428,11 +482,12 @@ namespace SectionedTooltips
 
         private static void DrawBar(TMP_TextInfo ti, OverlayBar bar)
         {
-            if (bar.Line >= ti.lineCount) return;
+            if (ti == null || ti.lineInfo == null || ti.characterInfo == null || bar == null) return;
+            if (bar.Line < 0 || bar.Line >= ti.lineCount || bar.Line >= ti.lineInfo.Length || bar.Count <= 0) return;
             TMP_LineInfo li = ti.lineInfo[bar.Line];
             int i0 = li.firstCharacterIndex + bar.Char;
             int i1 = i0 + bar.Count - 1;
-            if (i0 < 0 || i1 >= ti.characterCount) return;
+            if (i0 < 0 || i1 < i0 || i1 >= ti.characterCount || i1 >= ti.characterInfo.Length) return;
 
             float x0 = Mathf.Round(ti.characterInfo[i0].origin);
             float x1 = Mathf.Round(ti.characterInfo[i1].xAdvance);

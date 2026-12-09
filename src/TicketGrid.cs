@@ -15,7 +15,9 @@ namespace SectionedTooltips
 
         private static float RowSize(Ctx c) { return c.F * 0.9f; }
         private static float NoteSize(Ctx c) { return c.F * 0.75f; }
-        private static float LineH(Ctx c) { return Mathf.Ceil(c.Size(" ", RowSize(c)).y); }
+        /// 标准单行高度：同时含拉丁与中文字符（中文环境下），避免替换中文字体模组后仅靠空格测量导致行高偏矮、行距不齐。
+        private static float SampleLineH(Ctx c, float size) { return Mathf.Ceil(c.Size(TextUnits.CjkLocale ? "Ag中" : "Ag", size).y); }
+        private static float LineH(Ctx c) { return SampleLineH(c, RowSize(c)); }
         private static float RowGap(Ctx c) { return c.U; }
         private static float LabelX(Ctx c) { return c.Pad + Indent(c); }
         private static float ValueX(Ctx c) { return c.LabelCol > 0f ? LabelX(c) + c.LabelCol + 2f * c.Gap : LabelX(c); }
@@ -43,13 +45,16 @@ namespace SectionedTooltips
         }
 
         /// 这一节里有标签太长放不进列、要让出括号吗。有的话这一节所有标签都让，这样种子的基因读起来一致：“固有”都跟在数值后面，而不是有的在里面有的不是。
+        /// 植物/种子一节（Sections.Plant）只要有带末尾括号的标签就统一让出，避免像荧光莓种子那样所有标签都短时“固有”留在标签列里不右对齐。
         private static bool StripsBrackets(Ctx c, Block bl)
         {
+            bool plant = bl.Key == Sections.Plant;
             for (int i = 0; i < bl.Rows.Count; i++)
             {
                 Row row = bl.Rows[i];
                 if (!row.IsPair || UpgradeOf(row) != null || EffectOf(row) != null) continue;
-                if (c.Measure(InkRich(row.Label, InkSoft), RowSize(c)) > LabelCap(c) && TextRules.TrailingGroup(TextUnits.Plain(row.Label).Trim()) > 0) return true;
+                if (TextRules.TrailingGroup(TextUnits.Plain(row.Label).Trim()) <= 0) continue;
+                if (plant || c.Measure(InkRich(row.Label, InkSoft), RowSize(c)) > LabelCap(c)) return true;
             }
             return false;
         }
@@ -85,7 +90,7 @@ namespace SectionedTooltips
         private static float GridText(Ctx c, string rich, float size, float x, float y, float right)
         {
             if (string.IsNullOrEmpty(rich)) return 0f;
-            float room = right - x;
+            float room = Mathf.Max(size * 2f, right - x);
             // 让一个像素：单子宽度取整了，正好量到刚好放得下的文字会把最后一个字挤到下一行。
             TextMeshProUGUI t = Text(c, size, rich, Color.white, c.Measure(rich, size) > room + 1f ? room : 0f);
             Ui.Move(t.rectTransform, x, y);
@@ -228,7 +233,7 @@ namespace SectionedTooltips
             Block bl = plan.Block;
             y = SectionHeader(c, Sections.TitleOf(bl.Key), y);
             float left = LabelX(c);
-            bool labelled = plan.Labelled, strip = StripsBrackets(c, bl);
+            bool labelled = plan.Labelled, strip = StripsBrackets(c, bl), plant = bl.Key == Sections.Plant;
             TabLayout tab = TabLayoutOf(c, bl);
             bool liquid = bl.Key == Sections.Liquid;
             NumCols nums = liquid ? NumColsOf(c, bl) : null;
@@ -267,10 +272,10 @@ namespace SectionedTooltips
                         y = Genes(c, bl, item.Rows, item.Genes, y);
                         break;
                     case ItemKind.Pair:
-                        y = GridPair(c, row, item.Reading, strip, y, NumColsOf(c, bl));
+                        y = GridPair(c, row, item.Reading, strip, plant, y, NumColsOf(c, bl));
                         break;
                     case ItemKind.Pipes:
-                        for (int k = 0; k < item.Parts.Count; k++) y = GridPair(c, item.Parts[k], null, false, y, null);
+                        for (int k = 0; k < item.Parts.Count; k++) y = GridPair(c, item.Parts[k], null, false, false, y, null);
                         break;
                     case ItemKind.Cells:
                         if (item.Rule)
@@ -323,14 +328,14 @@ namespace SectionedTooltips
         }
 
         /// “标签  数值”，有进度条就从数值列开头画。reading（下面那条只有读数的行）把它的进度条和读数放到这一行，在数值前面。
-        private static float GridPair(Ctx c, Row row, Row reading, bool strip, float y, NumCols nums)
+        private static float GridPair(Ctx c, Row row, Row reading, bool strip, bool plant, float y, NumCols nums)
         {
-            float lh = LineH(c);
+            float lh = LineH(c), size = RowSize(c);
             string note;
             string label = PairLabel(c, row, strip, out note);
             Color hue;
-            float lw = c.Measure(label, RowSize(c));
-            if (TraitHue(row, out hue) && lw <= c.LabelCol + 1f)
+            float lw = c.Measure(label, size);
+            if (plant && TraitHue(row, out hue) && lw <= c.LabelCol + 1f)
             {
                 // 游戏用绿或红上色的标签（种子的好基因和坏基因）垫一层同色底，和模组效果一样：哪些基因好哪些坏，顺着标签列就能看出来。
                 Color wash, ink;
@@ -341,6 +346,7 @@ namespace SectionedTooltips
             }
             float h = Mathf.Max(lh, GridLabel(c, label, y));
             float x = ValueX(c);
+            float right = c.W - c.Pad;
             List<Seg> value = row.Value;
             BarMark bar = reading != null ? BarOf(reading.Segs) : SplitBar(ref value);
             if (bar != null)
@@ -349,18 +355,40 @@ namespace SectionedTooltips
                 x += BarW(c) + c.Gap;
                 if (reading == null) value = Unparen(value);
                 List<List<Seg>> cells = nums != null && reading == null ? NumCells(value) : null;
-                if (cells != null) return NumRow(c, nums, cells, x, y, h);
+                float numGap;
+                if (cells != null && NumColsFit(c, nums, right - x, out numGap))
+                    return NumRow(c, nums, numGap, cells, x, y, h);
             }
-            float right = c.W - c.Pad;
             if (note.Length > 0)
             {
                 // 标签括号里的内容（“固有”）画在单子右边缘：每行都在同一个位置，顺着单子读下来像一列，而不是跟着长短不一的数值乱跑。
-                TextMeshProUGUI t = Text(c, RowSize(c), Small(note, InkSoft), Color.white, 0f);
-                float tw = t.rectTransform.sizeDelta.x;
-                Ui.Move(t.rectTransform, right - tw, y);
-                right -= tw + 2f * c.Gap;
+                string noteRich = Small(note, InkSoft);
+                float tw = c.Measure(noteRich, size);
+                if (right - tw - 2f * c.Gap - x >= size * 2f)
+                {
+                    TextMeshProUGUI t = Text(c, size, noteRich, Color.white, 0f);
+                    Ui.Move(t.rectTransform, right - t.rectTransform.sizeDelta.x, y);
+                    h = Mathf.Max(h, t.rectTransform.sizeDelta.y);
+                    right -= t.rectTransform.sizeDelta.x + 2f * c.Gap;
+                    h = Mathf.Max(h, GridText(c, PairValue(value, reading), size, x, y, right));
+                }
+                else
+                {
+                    // 数值和右对齐的附注并排放不下：先在完整宽度内排数值，附注落到下一行右对齐（过长则折行），避免压出右边或重叠。
+                    float vh = GridText(c, PairValue(value, reading), size, x, y, right);
+                    float ny = vh > 0f ? y + vh : y;
+                    float nh;
+                    if (tw <= right - x + 1f)
+                    {
+                        TextMeshProUGUI t = Text(c, size, noteRich, Color.white, 0f);
+                        Ui.Move(t.rectTransform, Mathf.Max(x, right - t.rectTransform.sizeDelta.x), ny);
+                        nh = t.rectTransform.sizeDelta.y;
+                    }
+                    else nh = GridText(c, noteRich, size, x, ny, right);
+                    h = Mathf.Max(h, ny - y + nh);
+                }
             }
-            h = Mathf.Max(h, GridText(c, PairValue(value, reading), RowSize(c), x, y, right));
+            else h = Mathf.Max(h, GridText(c, PairValue(value, reading), size, x, y, right));
             return y + h + RowGap(c);
         }
 
@@ -450,17 +478,35 @@ namespace SectionedTooltips
             return rich.Replace("<b>", "").Replace("</b>", "");
         }
 
-        /// 物品详情成分表的一行（“水 7.54L 99.00%”）能不能把数字对齐到上面带条那张表的数字列：后面几格都是数字，名称放得进条的左边。
-        private static bool LiquidCellsFit(Ctx c, Row row, float x)
+        /// 数字列在 avail 宽度内能否放下；放不下时收窄列间距到最少 2*U。放得下时返回真并输出实际间距。
+        private static bool NumColsFit(Ctx c, NumCols nums, float avail, out float gap)
         {
+            gap = nums.Gap;
+            if (nums.Width <= avail + 1f) return true;
+            int gaps = nums.W.Length - 1;
+            if (gaps <= 0) return false;
+            float colsW = nums.Width - gaps * nums.Gap;
+            float minGap = 2f * c.U;
+            float tight = Mathf.Floor((avail - colsW) / gaps);
+            if (tight < minGap) return false;
+            gap = Mathf.Min(nums.Gap, tight);
+            return true;
+        }
+
+        /// 物品详情成分表的一行（“水 7.54L 99.00%”）能不能把数字对齐到上面带条那张表的数字列：后面几格都是数字，名称放得进条的左边，且数字列不超出单子右边缘。
+        private static bool LiquidCellsFit(Ctx c, Row row, NumCols nums, float x, out float gap)
+        {
+            gap = nums.Gap;
             int n = row.Cells.Count;
             if (n < 2) return false;
             for (int k = 1; k < n; k++) if (!TextRules.StartsWithNumber(TextUnits.Plain(row.Cells[k]).Trim())) return false;
-            return x + c.Measure(CellRich(row.Cells[0], true), RowSize(c)) + c.Gap <= ValueX(c) + BarW(c) + c.Gap;
+            float numX = ValueX(c) + BarW(c) + c.Gap;
+            if (x + c.Measure(CellRich(row.Cells[0], true), RowSize(c)) + c.Gap > numX) return false;
+            return NumColsFit(c, nums, c.W - c.Pad - numX, out gap);
         }
 
         /// 名称在标签列，数字各自靠右落在上面带条那张表的数字列里。返回底部。
-        private static float LiquidCells(Ctx c, Row row, NumCols nums, float x, float y)
+        private static float LiquidCells(Ctx c, Row row, NumCols nums, float gap, float x, float y)
         {
             float h = Mathf.Max(LineH(c), GridText(c, CellRich(row.Cells[0], true), RowSize(c), x, y));
             List<List<Seg>> numbers = new List<List<Seg>>(row.Cells.Count - 1);
@@ -475,19 +521,20 @@ namespace SectionedTooltips
                 }
                 numbers.Add(one);
             }
-            return NumRow(c, nums, numbers, ValueX(c) + BarW(c) + c.Gap, y, h);
+            return NumRow(c, nums, gap, numbers, ValueX(c) + BarW(c) + c.Gap, y, h);
         }
 
         /// 条后面的几格数字各自靠右落在共用的列里。h 是标签已经占的高度。返回底部。
-        private static float NumRow(Ctx c, NumCols nums, List<List<Seg>> cells, float x, float y, float h)
+        private static float NumRow(Ctx c, NumCols nums, float gap, List<List<Seg>> cells, float x, float y, float h)
         {
+            float right = c.W - c.Pad;
             for (int k = 0; k < cells.Count; k++)
             {
                 int col = TabLayout.Column(k, cells.Count, nums.W.Length);
                 float end = x;
-                for (int j = 0; j <= col; j++) end += nums.W[j] + (j > 0 ? nums.Gap : 0f);
+                for (int j = 0; j <= col; j++) end += nums.W[j] + (j > 0 ? gap : 0f);
                 TextMeshProUGUI t = Text(c, RowSize(c), ValueRich(cells[k]), Color.white, 0f);
-                Ui.Move(t.rectTransform, end - t.rectTransform.sizeDelta.x, y);
+                Ui.Move(t.rectTransform, Mathf.Min(end, right) - t.rectTransform.sizeDelta.x, y);
                 h = Mathf.Max(h, t.rectTransform.sizeDelta.y);
             }
             return y + h + RowGap(c);
@@ -641,6 +688,24 @@ namespace SectionedTooltips
         {
             GeneCols cols = GeneColsOf(c, bl);
             float lh = LineH(c), size = RowSize(c), small = NoteSize(c), x = ValueX(c);
+            float avail = c.W - c.Pad - x;
+            if (cols.Width > avail)
+            {
+                float over = cols.Width - avail;
+                float minGap = 2f * c.U;
+                float cutGap = Mathf.Min(cols.Gap - minGap, Mathf.Ceil(over / 2f));
+                if (cutGap > 0f)
+                {
+                    cols.Gap -= cutGap;
+                    over = cols.Width - avail;
+                }
+                if (over > 0f)
+                {
+                    float minPad = c.U;
+                    float cutPad = Mathf.Min(cols.Pad - minPad, Mathf.Ceil(over / 4f));
+                    if (cutPad > 0f) cols.Pad -= cutPad;
+                }
+            }
             // 表头：标签列写“基因”，三列各自右对齐。
             float hh = 0f;
             hh = Mathf.Max(hh, GridLabel(c, Small(SectionedTooltipsMod.L("gene_header"), InkSoft), y));
@@ -787,7 +852,8 @@ namespace SectionedTooltips
         {
             float h = LineH(c);
             int n = row.Cells.Count;
-            if (nums != null && LiquidCellsFit(c, row, x)) return LiquidCells(c, row, nums, x, y);
+            float numGap;
+            if (nums != null && LiquidCellsFit(c, row, nums, x, out numGap)) return LiquidCells(c, row, nums, numGap, x, y);
             if (tab.Width > c.W - c.Pad - x)
             {
                 // 卡片有宽度上限。按单元格重组文字，让旧式 <pos> 也能在卡片内自然折行。
@@ -795,7 +861,7 @@ namespace SectionedTooltips
                 for (int k = 0; k < n; k++)
                 {
                     if (k > 0) line.Append(' ');
-                    line.Append(ValueInks(row.Cells[k]));
+                    line.Append(liquid ? CellRich(row.Cells[k], k == 0) : ValueInks(row.Cells[k]));
                 }
                 h = Mathf.Max(h, GridText(c, line.ToString(), tab.Size, x, y));
                 return y + h + RowGap(c);
@@ -825,7 +891,7 @@ namespace SectionedTooltips
             }
             float px = 3f * c.U;
             string rich = ValueInks(segs);
-            float w = Mathf.Min(c.Measure(rich, size), c.W - c.Pad - x - 2f * px);
+            float w = Mathf.Min(c.Measure(rich, size), Mathf.Max(0f, c.W - c.Pad - x - 2f * px));
             Color wash, ink;
             Wash(negative ? BadHue : GoodHue, out wash, out ink);
             Solid(c, wash, x - px, y, w + 2f * px, lh);
@@ -988,17 +1054,18 @@ namespace SectionedTooltips
             return text;
         }
 
-        /// 标签画在它的底色上，在 lineH 高的行里垂直居中。
-        private static void EffectChip(Ctx c, Effect e, float x, float y, float lineH)
+        /// 标签画在它的底色上，在 lineH 高的行里垂直居中；标签本身更高时顶对齐，避免压到上一行。返回占用高度。
+        private static float EffectChip(Ctx c, Effect e, float x, float y, float lineH)
         {
             Color wash, ink;
             Wash(EffectHue(e.Name), out wash, out ink);
             TextMeshProUGUI chip = Text(c, ChipFont(c), ChipText(e), ink, 0f);
             Vector2 cs = chip.rectTransform.sizeDelta;
             float px = 3f * c.U, py = c.U, chipH = cs.y + 2f * py;
-            float cy = y + Mathf.Round((lineH - chipH) / 2f);
+            float cy = y + Mathf.Max(0f, Mathf.Round((lineH - chipH) / 2f));
             Solid(c, wash, x, cy, cs.x + 2f * px, chipH);
             Ui.Move(chip.rectTransform, x + px, cy + py);
+            return Mathf.Max(lineH, chipH);
         }
 
         /// 从第 i 行开始的一串效果行（i 停在最后一行），放在数值列里，用它上面那行小标题当标签。自己能说清的标签（“性能 -22%”）排在同一行；后面还有内容的，一个一行，内容对齐到最宽标签之后。
@@ -1015,25 +1082,42 @@ namespace SectionedTooltips
             }
             if (bare)
             {
-                float x = left, top = y;
+                float x = left, top = y, rowH = lh;
                 for (int k = 0; k < run.Count; k++)
                 {
                     float w = EffectChipWidth(c, run[k]);
                     if (x > left && x + w > right)
                     {
                         x = left;
-                        y += lh + RowGap(c);
+                        y += rowH + RowGap(c);
+                        rowH = lh;
                     }
-                    EffectChip(c, run[k], x, y, lh);
+                    rowH = Mathf.Max(rowH, EffectChip(c, run[k], x, y, lh));
                     x += w + c.Gap;
                 }
-                return Mathf.Max(top + h, y + lh) + RowGap(c);
+                return Mathf.Max(top + h, y + rowH) + RowGap(c);
             }
+            float tx = left + col + c.Gap;
+            bool stack = right - tx < RowSize(c) * 3f;
             for (int k = 0; k < run.Count; k++)
             {
-                EffectChip(c, run[k], left, y, lh);
-                float th = GridText(c, EffectText(run[k]), RowSize(c), left + col + c.Gap, y);
-                y += Mathf.Max(k == 0 ? h : lh, th) + RowGap(c);
+                float ch = EffectChip(c, run[k], left, y, lh);
+                string text = EffectText(run[k]);
+                float rowH = k == 0 ? Mathf.Max(h, ch) : ch;
+                if (text.Length > 0)
+                {
+                    if (stack)
+                    {
+                        float th = GridText(c, text, RowSize(c), left, y + ch + RowGap(c));
+                        rowH = Mathf.Max(rowH, ch + RowGap(c) + th);
+                    }
+                    else
+                    {
+                        float th = GridText(c, text, RowSize(c), tx, y);
+                        rowH = Mathf.Max(rowH, th);
+                    }
+                }
+                y += rowH + RowGap(c);
             }
             return y;
         }

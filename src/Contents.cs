@@ -74,12 +74,12 @@ namespace SectionedTooltips
         }
 
         /// 物品的各个隔间和里面的物品，按游戏自己的窗口布局：机器一个面板一个隔间，其他容器整体算一个。
-        private static List<Part> Compartments(GameItem item)
+        private static List<Part> Compartments(GameItem item, bool withLabels)
         {
             if (item == null) return null;
             try
             {
-                if (LockHelper.IsCurrentlyLocked(item)) return null;
+                // 先读 contentWindow / isLocked（廉价字段访问），非容器或已上锁窗口直接快速返回，避免不必要的锁标签检查与分配。
                 PixelWindow window = item.contentWindow;
                 if (window == null) return null;
                 // 两套锁开锁前都会把窗口标成 isLocked：LOCK_TYPE（保险箱/枪柜，走 Lock）与
@@ -88,8 +88,9 @@ namespace SectionedTooltips
                 // 箱子会被当成“没锁”，我们抢走内容物、又因 ITEM_BEHIND_LOCK_TAG 一件都画不
                 // 出来，等于把 Item Details 的密封箱透视封死。
                 if (window.isLocked) return null;
+                if (LockHelper.IsCurrentlyLocked(item)) return null;
 
-                List<Part> list = new List<Part>();
+                List<Part> list = null;
                 PixelElement root = window.childElement;
                 MachineryPanelRow row = root as MachineryPanelRow;
                 // 面板行本身也算储物，所以在这里停止收集，逐个面板读。机器每个面板一个隔间；其他用面板布局的（加了扩容的储物区、一个槽一个面板的工具箱）整体算一个隔间。
@@ -98,7 +99,7 @@ namespace SectionedTooltips
                     bool machine = item.IsGameItemType("MACHINE");
                     IReadOnlyList<MachineryPanel> panels = row.Panels;
                     if (panels == null) return null;
-                    List<GameItem> all = new List<GameItem>();
+                    List<GameItem> all = null;
                     bool powered = false;
                     for (int i = 0; i < panels.Count; i++)
                     {
@@ -109,53 +110,87 @@ namespace SectionedTooltips
                         // 储藏区扩建后面板里是几个标签页：只取当前选中的那页，和玩家打开窗口看到的一样。机器照旧全取。
                         List<GameItem> items = ItemsIn(panel.content, false, !machine);
                         if (power) powered = true;
-                        if (items.Count == 0) continue;
-                        if (machine) list.Add(new Part { Label = LabelOf(panel), Items = items, Power = power, Gauged = true });
-                        else all.AddRange(items);
+                        if (items == null || items.Count == 0) continue;
+                        if (machine)
+                        {
+                            if (list == null) list = new List<Part>();
+                            list.Add(new Part { Label = withLabels ? LabelOf(panel) : "", Items = items, Power = power, Gauged = true });
+                        }
+                        else
+                        {
+                            if (all == null) all = items;
+                            else all.AddRange(items);
+                        }
                     }
-                    if (all.Count > 0) list.Add(new Part { Items = all });
+                    if (all != null && all.Count > 0)
+                    {
+                        if (list == null) list = new List<Part>(1);
+                        list.Add(new Part { Items = all });
+                    }
                     // 有些机器的电池放在单独的槽里，不在 "power" 面板。
                     if (machine && !powered)
                     {
                         GameSlotInventory slot = MachineHelper.GetBatterySlot(item);
                         GameItem battery = slot != null && slot.childItems != null && slot.childItems.Count > 0 ? slot.childItems[0] : null;
-                        if (battery != null) list.Insert(0, new Part { Items = new List<GameItem> { battery }, Power = true, Gauged = true });
+                        if (battery != null)
+                        {
+                            if (list == null) list = new List<Part>(1);
+                            list.Insert(0, new Part { Items = new List<GameItem> { battery }, Power = true, Gauged = true });
+                        }
                     }
                 }
                 else
                 {
                     // 只取储物（可能是几个网格，比如金库）：不包括武器的弹匣槽。
                     List<GameItem> items = ItemsIn(root, true, !item.IsGameItemType("MACHINE"));
-                    if (items.Count == 0)
+                    if (items == null || items.Count == 0)
                     {
                         GameGridInventory inv = window.child as GameGridInventory;
-                        if (inv != null && inv.childItems != null)
-                            for (int i = 0; i < inv.childItems.Count; i++) if (inv.childItems[i] != null) items.Add(inv.childItems[i]);
+                        if (inv != null && inv.childItems != null && inv.childItems.Count > 0)
+                        {
+                            for (int i = 0; i < inv.childItems.Count; i++)
+                            {
+                                GameItem child = inv.childItems[i];
+                                if (child == null) continue;
+                                if (items == null) items = new List<GameItem>(inv.childItems.Count);
+                                items.Add(child);
+                            }
+                        }
                     }
-                    if (items.Count > 0) list.Add(new Part { Items = items });
+                    if (items != null && items.Count > 0)
+                    {
+                        list = new List<Part>(1);
+                        list.Add(new Part { Items = items });
+                    }
                 }
-                return list.Count > 0 ? list : null;
+                return list != null && list.Count > 0 ? list : null;
             }
             catch { return null; }
         }
 
-        /// element 下面的物品；gridsOnly 时只有全都是网格才返回；selectedTab 时有标签页的只取当前页。
+        /// element 下面的物品；gridsOnly 时只有全都是网格才返回；selectedTab 时有标签页的只取当前页。空时返回 null 避免分配。
         private static List<GameItem> ItemsIn(PixelElement element, bool gridsOnly, bool selectedTab)
         {
-            List<GameItem> items = new List<GameItem>();
-            if (element == null) return items;
+            if (element == null) return null;
             // 游戏的 CollectSelectedTabStorage 遇到普通网格什么都不收，所以只在是标签页时自己换成当前页。
             MachineryTabs tabs = selectedTab ? element as MachineryTabs : null;
             if (tabs != null) element = tabs.GetPage(Shown(tabs));
-            if (element == null) return items;
+            if (element == null) return null;
             List<GraphNodeStorage> storages = MachineryContainerUtils.Collect(element);
-            if (storages == null) return items;
+            if (storages == null || storages.Count == 0) return null;
+            List<GameItem> items = null;
             for (int i = 0; i < storages.Count; i++)
             {
-                if (gridsOnly && !(storages[i] is GameGridInventory)) { items.Clear(); return items; }
+                if (gridsOnly && !(storages[i] is GameGridInventory)) return null;
                 GameInventory inv = storages[i] as GameInventory;
-                if (inv == null || inv.childItems == null) continue;
-                for (int j = 0; j < inv.childItems.Count; j++) if (inv.childItems[j] != null) items.Add(inv.childItems[j]);
+                if (inv == null || inv.childItems == null || inv.childItems.Count == 0) continue;
+                for (int j = 0; j < inv.childItems.Count; j++)
+                {
+                    GameItem child = inv.childItems[j];
+                    if (child == null) continue;
+                    if (items == null) items = new List<GameItem>();
+                    items.Add(child);
+                }
             }
             return items;
         }
@@ -177,28 +212,89 @@ namespace SectionedTooltips
             catch { return true; }
         }
 
-        private static GameItem signedItem;
-        private static int signature;
-        private static float signedAt = -100f;
-        /// 同一个物品的指纹缓存多久（秒）。
-        private const float SignatureEvery = 0.25f;
+        private struct SigEntry
+        {
+            public GameItem Item;
+            public int Sig;
+            public float At;
+        }
 
-        /// 内容物指纹（哪些物品、各多少个），没有内容物时为 0。每帧都会问，但整仓遍历太贵，所以同一个物品每 0.25 秒才重算一次。
+        private const int SigCacheSize = 8;
+        private static readonly SigEntry[] sigCache = new SigEntry[SigCacheSize];
+        private static int sigCount;
+        /// 同一个物品的指纹缓存多久（秒）。
+        private const float SignatureEvery = 0.35f;
+
+        /// 内容物指纹（哪些物品、各多少个），没有内容物时为 0。每帧都会问，但整仓遍历太贵，所以用 8 槽 LRU 按 0.35 秒缓存。
         internal static int Signature(GameItem item)
         {
+            if (item == null) return 0;
+            // 非容器或已上锁容器直接返回 0，不占容器 LRU 槽位。
+            try
+            {
+                PixelWindow window = item.contentWindow;
+                if (window == null || window.isLocked) return 0;
+            }
+            catch { return 0; }
+
             float now = UnityEngine.Time.unscaledTime;
-            if (ReferenceEquals(item, signedItem) && now - signedAt < SignatureEvery) return signature;
-            signedItem = item;
-            signedAt = now;
+            int found = -1;
+            for (int i = 0; i < sigCount; i++)
+            {
+                if (!ReferenceEquals(sigCache[i].Item, item)) continue;
+                found = i;
+                if (now - sigCache[i].At < SignatureEvery)
+                {
+                    int cached = sigCache[i].Sig;
+                    PromoteSig(i);
+                    return cached;
+                }
+                break;
+            }
             long t0 = Stats.On ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
-            signature = SignatureNow(item);
+            int sig = SignatureNow(item);
             if (t0 != 0L) Stats.Fingerprint((System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
-            return signature;
+            if (found >= 0)
+            {
+                sigCache[found].Sig = sig;
+                sigCache[found].At = now;
+                PromoteSig(found);
+            }
+            else
+            {
+                int slot = sigCount < SigCacheSize ? sigCount++ : SigCacheSize - 1;
+                for (int i = slot; i > 0; i--) sigCache[i] = sigCache[i - 1];
+                sigCache[0].Item = item;
+                sigCache[0].Sig = sig;
+                sigCache[0].At = now;
+            }
+            return sig;
+        }
+
+        private static void PromoteSig(int index)
+        {
+            if (index <= 0) return;
+            SigEntry e = sigCache[index];
+            for (int i = index; i > 0; i--) sigCache[i] = sigCache[i - 1];
+            sigCache[0] = e;
+        }
+
+        private static void InvalidateSignature(GameItem item)
+        {
+            if (item == null) return;
+            for (int i = 0; i < sigCount; i++)
+            {
+                if (!ReferenceEquals(sigCache[i].Item, item)) continue;
+                sigCount--;
+                for (int j = i; j < sigCount; j++) sigCache[j] = sigCache[j + 1];
+                sigCache[sigCount] = default(SigEntry);
+                return;
+            }
         }
 
         private static int SignatureNow(GameItem item)
         {
-            List<Part> parts = Compartments(item);
+            List<Part> parts = Compartments(item, false);
             if (parts == null) return 0;
             int page, pages;
             PageOf(item, out page, out pages);
@@ -290,6 +386,7 @@ namespace SectionedTooltips
             hoverFrame = frame;
             if (away || !ReferenceEquals(item, viewItem))
             {
+                if (viewTabs != null && viewItem != null) InvalidateSignature(viewItem);
                 viewItem = item;
                 viewTabs = null;
             }
@@ -300,15 +397,15 @@ namespace SectionedTooltips
                 if (tabs == null || tabs.count < 2) return;
                 viewPage = (Shown(tabs) + 1) % tabs.count;
                 viewTabs = tabs;
-                // 指纹按 0.25 秒缓存，翻页要马上重排。
-                signedItem = null;
+                // 指纹按 0.35 秒缓存，翻页要马上重排。
+                InvalidateSignature(item);
             }
             catch { }
         }
 
         private static ContentsInfo CollectNow(GameItem item)
         {
-            List<Part> parts = Compartments(item);
+            List<Part> parts = Compartments(item, true);
             if (parts == null) return null;
             ContentsInfo r = new ContentsInfo();
             int page, pages;

@@ -30,7 +30,8 @@ namespace SectionedTooltips
             try
             {
                 AppDomain domain = AppDomain.CurrentDomain;
-                domain.SetData(WatchSlot, Delegate.Combine(domain.GetData(WatchSlot) as Delegate, watch));
+                Delegate existing = Delegate.Remove(domain.GetData(WatchSlot) as Delegate, watch);
+                domain.SetData(WatchSlot, Delegate.Combine(existing, watch));
             }
             catch (Exception e)
             {
@@ -70,7 +71,9 @@ namespace SectionedTooltips
         private static Result Read(RichTextBuilder builder)
         {
             if (builder == null) return null;
-            ReadDelegate read = AppDomain.CurrentDomain.GetData(ReadSlot) as ReadDelegate;
+            ReadDelegate read;
+            try { read = AppDomain.CurrentDomain.GetData(ReadSlot) as ReadDelegate; }
+            catch { return null; }
             if (read == null) return null;
             Result result = new Result();
             try
@@ -78,9 +81,15 @@ namespace SectionedTooltips
                 bool debug = Settings.Debug != null && Settings.Debug.Value;
                 bool any = read(builder, delegate(string id, Runs runs, Fields fields)
                 {
-                    Collect(result, id, runs, fields);
-                    CollectRows(result, fields);
-                    if (debug) Dump(id, runs, fields);
+                    try { Collect(result, id, runs, fields); }
+                    catch { }
+                    try { CollectRows(result, fields); }
+                    catch { }
+                    if (debug)
+                    {
+                        try { Dump(id, runs, fields); }
+                        catch { }
+                    }
                 });
                 return any && (result.LineToSection.Count > 0 || result.Components.Count > 0) ? result : null;
             }
@@ -97,9 +106,9 @@ namespace SectionedTooltips
         /// </summary>
         private static void CollectRows(Result result, Fields fields)
         {
-            if (fields == null) return;
+            if (result == null || fields == null) return;
             object value;
-            if (!fields.TryGetValue("rows", out value)) return;
+            if (!fields.TryGetValue("rows", out value) || value == null) return;
             RowsList rows = value as RowsList;
             if (rows == null) return;
             for (int i = 0; i < rows.Count; i++)
@@ -176,7 +185,7 @@ namespace SectionedTooltips
 
         private static void Collect(Result result, string id, Runs runs, Fields fields)
         {
-            if (string.IsNullOrEmpty(id) || runs == null) return;
+            if (result == null || string.IsNullOrEmpty(id) || runs == null) return;
             string group = GroupOf(fields);
             System.Text.StringBuilder line = new System.Text.StringBuilder();
             for (int i = 0; i < runs.Count; i++)
@@ -214,14 +223,17 @@ namespace SectionedTooltips
         {
             if (fields == null) return "";
             object value;
-            if (!fields.TryGetValue("group", out value)) return "";
+            if (!fields.TryGetValue("group", out value) || value == null) return "";
             return value as string ?? "";
         }
 
         private static void Put(Result result, string id, System.Text.StringBuilder line, string group)
         {
-            string plain = TextUnits.Plain(line.ToString()).Trim();
+            if (result == null || line == null) return;
+            string plain = TextUnits.Plain(line.ToString());
             line.Length = 0;
+            if (string.IsNullOrEmpty(plain)) return;
+            plain = plain.Trim();
             if (plain.Length == 0) return;
             // 同一行文字出现在多个区块里时先到先得；我们的行本来也不会重复。
             if (!result.LineToSection.ContainsKey(plain))
@@ -234,21 +246,24 @@ namespace SectionedTooltips
         /// 用 Item Details 的区块把它的行改判到我们的小节（没装它、没读到区块时什么都不做）。
         internal static void Apply(List<Line> lines, RichTextBuilder builder)
         {
+            if (lines == null || lines.Count == 0 || builder == null) return;
             Result data = Read(builder);
             if (data == null) return;
             Dictionary<string, string> sections = data.LineToSection;
             for (int i = 0; i < lines.Count; i++)
             {
+                Line line = lines[i];
+                if (line == null || string.IsNullOrEmpty(line.Plain)) continue;
                 string id;
-                if (!sections.TryGetValue(lines[i].Plain, out id)) continue;
+                if (!sections.TryGetValue(line.Plain, out id)) continue;
                 string key = SectionOf(id);
                 // 既有 id 映射优先；认不出时才采用可选归属组，减少新增区块的映射维护。
                 if (key == null)
                 {
                     string group;
-                    if (data.LineToGroup.TryGetValue(lines[i].Plain, out group)) key = SectionOfGroup(group);
+                    if (data.LineToGroup.TryGetValue(line.Plain, out group)) key = SectionOfGroup(group);
                 }
-                if (key != null) lines[i].Key = key;
+                if (key != null) line.Key = key;
             }
             // 成分表不在区块的 runs 里，但 rows 字段给了每行的名称/用量/百分比，按它认。
             if (data.Components.Count > 0) RekeyComponents(lines, data.Components);
@@ -257,16 +272,18 @@ namespace SectionedTooltips
         /// 用区块给出的成分行（“水 9.1L 91.04%”）把对应的文本行归到液体。
         private static void RekeyComponents(List<Line> lines, List<ComponentRow> rows)
         {
+            if (lines == null || rows == null) return;
             for (int i = 0; i < lines.Count; i++)
             {
                 Line l = lines[i];
+                if (l == null || string.IsNullOrEmpty(l.Plain)) continue;
                 if (l.Key != Sections.Mods && l.Key != Sections.Info) continue;
                 for (int k = 0; k < rows.Count; k++)
                 {
                     ComponentRow r = rows[k];
-                    if (r.Name.Length == 0 || !l.Plain.StartsWith(r.Name, StringComparison.Ordinal)) continue;
-                    if (r.Amount.Length > 0 && l.Plain.IndexOf(r.Amount, StringComparison.Ordinal) < 0) continue;
-                    if (r.Percent.Length > 0 && l.Plain.IndexOf(r.Percent, StringComparison.Ordinal) < 0) continue;
+                    if (r == null || string.IsNullOrEmpty(r.Name) || !l.Plain.StartsWith(r.Name, StringComparison.Ordinal)) continue;
+                    if (!string.IsNullOrEmpty(r.Amount) && l.Plain.IndexOf(r.Amount, StringComparison.Ordinal) < 0) continue;
+                    if (!string.IsNullOrEmpty(r.Percent) && l.Plain.IndexOf(r.Percent, StringComparison.Ordinal) < 0) continue;
                     l.Key = Sections.Liquid;
                     break;
                 }
