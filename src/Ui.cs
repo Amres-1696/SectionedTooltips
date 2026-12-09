@@ -62,6 +62,10 @@ namespace SectionedTooltips
             // 只有不一样时才设：设字体或材质会让 TextMeshPro 重建它的材质。
             if (t.font != src.font) t.font = src.font;
             if (t.fontSharedMaterial != src.fontSharedMaterial) t.fontSharedMaterial = src.fontSharedMaterial;
+            if (t.characterSpacing != src.characterSpacing) t.characterSpacing = src.characterSpacing;
+            if (t.wordSpacing != src.wordSpacing) t.wordSpacing = src.wordSpacing;
+            if (t.lineSpacing != src.lineSpacing) t.lineSpacing = src.lineSpacing;
+            if (t.paragraphSpacing != src.paragraphSpacing) t.paragraphSpacing = src.paragraphSpacing;
             t.fontSize = size;
             t.richText = true;
             t.enableWordWrapping = wrap > 0f;

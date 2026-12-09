@@ -49,7 +49,7 @@ namespace SectionedTooltips
             bool stress = Dev.WantsStress(f.Item);
             if (hit != null && hit.Hash == hash && hit.Version == Settings.Version && !stress)
             {
-                Swap(b, hit.Output);
+                if (hit.Output != null) Swap(b, hit.Output);
                 LastItem = f.Item;
                 LastResult = hit.Result;
                 if (timer != null) frameLayoutMs = timer.Elapsed.TotalMilliseconds;
@@ -104,14 +104,18 @@ namespace SectionedTooltips
                 LastItem = f.Item;
                 return;
             }
-            int iconCells = 0;
-            if (Settings.On(Settings.Icon)) iconCells = IconCellsFor(Icons.IconOf(f.Item));
             LayoutResult result = new LayoutResult();
             result.Contents = contents;
             result.Liquid = liquid;
             result.Blocks = blocks;
-            RichTextBuilder output = Render(blocks, iconCells, result);
-            if (timer != null && !Settings.IsTicket) Dev.ClassicDone(f.Item, output, result);
+            // 估价单模式原版窗口已透明隐藏，不再生成经典版 RichTextBuilder，省去无效的文字排版与 4 层 TMP 重建。
+            RichTextBuilder output = null;
+            if (!Settings.IsTicket)
+            {
+                int iconCells = Settings.On(Settings.Icon) ? IconCellsFor(Icons.IconOf(f.Item)) : 0;
+                output = Render(blocks, iconCells, result);
+                if (timer != null) Dev.ClassicDone(f.Item, output, result);
+            }
 
             if (timer != null) frameLayoutMs = timer.Elapsed.TotalMilliseconds;
             if (timer != null && !ReferenceEquals(f.Item, loggedItem))
@@ -139,7 +143,7 @@ namespace SectionedTooltips
             hit.Result = result;
             hit.Hash = hash;
             hit.Version = Settings.Version;
-            Swap(b, output);
+            if (output != null) Swap(b, output);
             LastItem = f.Item;
             LastResult = result;
         }
@@ -375,8 +379,10 @@ namespace SectionedTooltips
                 Line l = lines[i];
                 StringBuilder sb = new StringBuilder();
                 for (int j = 0; j < l.Segs.Count; j++) sb.Append(l.Segs[j].Text);
-                l.Plain = TextUnits.Plain(sb.ToString()).Trim();
-                if (l.Plain.Length == 0) continue; // 原版的空行；现在靠小节标题分隔
+                string raw = sb.ToString();
+                l.Plain = TextUnits.Plain(raw).Trim();
+                // 保留仅包含 <sprite=...> 的行（如其他模组添加的图标/条码行）；其余纯空行跳过（靠小节标题分隔）。
+                if (l.Plain.Length == 0 && raw.IndexOf("<sprite", StringComparison.OrdinalIgnoreCase) < 0) continue;
                 kept.Add(l);
             }
             return kept;

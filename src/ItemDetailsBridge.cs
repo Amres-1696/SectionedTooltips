@@ -13,6 +13,7 @@ namespace SectionedTooltips
     {
         private const string LayoutSlot = "item_details.tooltip_layout.v1";
         private const string AnchorSlot = "item_details.tooltip_anchor.v1";
+        private const string BadgeSlot = "item_details.tooltip_badge.v1";
 
         // TooltipLayoutOptions 的三位
         private const int NativeProgressBars = 1;
@@ -29,6 +30,8 @@ namespace SectionedTooltips
                 layout = Layout;
                 anchor = Anchor;
             }
+            Remove(LayoutSlot, layout);
+            Remove(AnchorSlot, anchor);
             Add(LayoutSlot, layout);
             Add(AnchorSlot, anchor);
             SectionedTooltipsMod.Log("Item Details：已声明排版和 tooltip 锚点");
@@ -36,8 +39,8 @@ namespace SectionedTooltips
 
         internal static void Unregister()
         {
-            Remove(LayoutSlot, layout);
-            Remove(AnchorSlot, anchor);
+            if (layout != null) Remove(LayoutSlot, layout);
+            if (anchor != null) Remove(AnchorSlot, anchor);
         }
 
         private static void Add(string slot, Delegate callback)
@@ -67,18 +70,22 @@ namespace SectionedTooltips
         private static int? Layout(GameItem item)
         {
             if (item == null) return null;
-            if (!Settings.On(Settings.Enabled)) return null;
-            // 已经熔断时不画任何东西，别把内容物也从它那里要过来。
-            if (Fuse.IsOpen(Fuse.LayoutKey) || Fuse.IsOpen(Fuse.TicketKey)) return null;
-            int options = NativeProgressBars | FlowingText;
-            if (DrawsContentsNow(item)) options |= DrawsContents;
-            return options;
+            try
+            {
+                if (!Settings.On(Settings.Enabled)) return null;
+                // 已经熔断时不画任何东西，别把内容物也从它那里要过来。
+                if (Fuse.IsOpen(Fuse.LayoutKey) || Fuse.IsOpen(Fuse.TicketKey)) return null;
+                int options = NativeProgressBars | FlowingText;
+                if (DrawsContentsNow(item)) options |= DrawsContents;
+                return options;
+            }
+            catch { return null; }
         }
 
         /// <summary>这一件的内容物确实由我们画；上锁、密封的箱子留给 Item Details。</summary>
         private static bool DrawsContentsNow(GameItem item)
         {
-            if (!Settings.On(Settings.ContentsPanel)) return false;
+            if (item == null || !Settings.On(Settings.ContentsPanel)) return false;
             try { return ContentsInfo.Signature(item) != 0; }
             catch { return false; }
         }
@@ -86,7 +93,26 @@ namespace SectionedTooltips
         /// <summary>估价单的根；没显示时返回 null，它就退回原版窗口。</summary>
         private static RectTransform Anchor()
         {
-            try { return Ticket.Card; }
+            try
+            {
+                RectTransform card = Ticket.Card;
+                if (card == null || card.gameObject == null || !card.gameObject.activeInHierarchy) return null;
+                return card;
+            }
+            catch { return null; }
+        }
+
+        /// <summary>Item Details 发布的分类标签根（tooltip_badge.v1）；不可用或未显示时返回 null。</summary>
+        internal static RectTransform Badge()
+        {
+            try
+            {
+                Func<RectTransform> fn = AppDomain.CurrentDomain.GetData(BadgeSlot) as Func<RectTransform>;
+                if (fn == null) return null;
+                RectTransform rt = fn();
+                if (rt == null || rt.gameObject == null || !rt.gameObject.activeInHierarchy) return null;
+                return rt;
+            }
             catch { return null; }
         }
     }

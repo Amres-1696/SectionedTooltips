@@ -74,6 +74,14 @@ namespace SectionedTooltips
 
         private static bool Usable(string key) { return !Fuse.IsOpen(key); }
 
+        /// 第三方模组挂在估价单上方的分类标签（如果有）；读不到或未显示时返回 null。
+        internal static UnityEngine.RectTransform TooltipBadge()
+        {
+            if (!Usable(ItemDetails)) return null;
+            try { return ItemDetailsBridge.Badge(); }
+            catch { return null; }
+        }
+
         /// 注册、撤回这类一次性的动作：出错只记日志，不算熔断。
         private static void Start(string key, Action action)
         {

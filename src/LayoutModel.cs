@@ -74,6 +74,8 @@ namespace SectionedTooltips
         public string Plain { get { return TextUnits.Plain(Segs ?? Label); } }
         /// 名字不占标签列、自己撑满一行（“名字 …… +6.96%”那种列表）。
         public bool Wide;
+        /// 来自标签行并挪进了状态节（如“[标签] 耐久度 400/400”）；状态节里已有同类耐久度行时用于去重。
+        public bool FromLabel;
     }
 
     internal sealed class Block

@@ -108,6 +108,41 @@ namespace SectionedTooltips
             return fraction != null && ParseFraction(fraction, out a, out b) && b > 0f;
         }
 
+        /// <summary>
+        /// 从数值末尾括号里读出分数（“150/400（显示 400/400）”“150/400 (shown 400/400)” → 400, 400）；
+        /// 没有末尾括号、括号里没有分数或分母不大于 0 时返回 false。
+        /// </summary>
+        internal static bool ParenFraction(string value, out float a, out float b)
+        {
+            a = b = 0f;
+            string s = (value ?? "").Trim();
+            int open = TrailingGroup(s);
+            if (open < 0) return false;
+            string inner = s.Substring(open + 1, s.Length - open - 2).Trim();
+            if (ParseFraction(inner, out a, out b))
+            {
+                if (b > 0f) return true;
+                a = b = 0f;
+                return false;
+            }
+            int slash = inner.IndexOf('/');
+            if (slash <= 0 || inner.IndexOf('/', slash + 1) >= 0) return false;
+            int leftEnd = slash;
+            while (leftEnd > 0 && char.IsWhiteSpace(inner[leftEnd - 1])) leftEnd--;
+            int leftStart = leftEnd;
+            while (leftStart > 0 && (char.IsDigit(inner[leftStart - 1]) || inner[leftStart - 1] == '.' || inner[leftStart - 1] == ',')) leftStart--;
+            if (leftStart > 0 && inner[leftStart - 1] == '-' && (leftStart == 1 || char.IsWhiteSpace(inner[leftStart - 2]))) leftStart--;
+            if (leftStart == leftEnd) return false;
+            string left = inner.Substring(leftStart, leftEnd - leftStart);
+            string right = inner.Substring(slash + 1);
+            if (!ParseNumber(left, out a) || !Number(right, out b) || b <= 0f)
+            {
+                a = b = 0f;
+                return false;
+            }
+            return true;
+        }
+
         /// <summary>按“prefix + 数字 + mid + 数字”读；两个数字后面可以跟注解。</summary>
         internal static bool MatchTemplate(string text, string prefix, string mid, out float a, out float b)
         {

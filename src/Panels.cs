@@ -25,6 +25,9 @@ namespace SectionedTooltips
         }
 
         private static RectTransform root;
+        private static Canvas rootCanvas;
+        private static Canvas parentCanvas;
+        private static RectTransform parentCanvasOwner;
         /// tooltip 的可见方框：它最大的边框图片。PixelWindow 自己的 RectTransform 没有尺寸（窗口是子物体画的），不能拿来算边界。
         private static RectTransform box;
         private static LayoutResult builtFor;
@@ -46,13 +49,14 @@ namespace SectionedTooltips
             bool fresh = EnsureRoot(parent, win);
             if (fresh || !ReferenceEquals(builtFor, r) || !ReferenceEquals(builtItem, item)) Build(win, tmp, r, item);
             Position(parent, win);
-            root.gameObject.SetActive(true);
-            root.SetAsLastSibling();
+            if (!root.gameObject.activeSelf) root.gameObject.SetActive(true);
+            SyncRootCanvas(parent);
+            Raise();
         }
 
         internal static void Hide()
         {
-            if (root != null) root.gameObject.SetActive(false);
+            if (root != null && root.gameObject.activeSelf) root.gameObject.SetActive(false);
         }
 
         private static bool EnsureRoot(RectTransform parent, RectTransform win)
@@ -61,7 +65,8 @@ namespace SectionedTooltips
             if (root == null || root.parent != parent)
             {
                 if (root != null) UnityEngine.Object.Destroy(root.gameObject);
-                GameObject go = new GameObject("SectionedTooltipsPanels", typeof(RectTransform));
+                // 独立 Canvas（overrideSorting，不挂 GraphicRaycaster）：避免每帧和 tooltipWindow.ToFront(true) 互抢 sibling 重建父 Canvas。
+                GameObject go = new GameObject("SectionedTooltipsPanels", typeof(RectTransform), typeof(Canvas), typeof(CanvasGroup));
                 go.layer = win.gameObject.layer;
                 root = (RectTransform)go.transform;
                 root.SetParent(parent, false);
@@ -69,12 +74,50 @@ namespace SectionedTooltips
                 root.anchorMax = new Vector2(0.5f, 0.5f);
                 root.pivot = new Vector2(0f, 1f);
                 root.sizeDelta = Vector2.zero;
+                rootCanvas = go.GetComponent<Canvas>();
+                parentCanvas = null;
+                parentCanvasOwner = null;
+                CanvasGroup cg = go.GetComponent<CanvasGroup>();
+                if (cg != null)
+                {
+                    cg.interactable = false;
+                    cg.blocksRaycasts = false;
+                }
                 fresh = true;
             }
+            SyncRootCanvas(parent);
             // 和窗口同缩放，复制来的边框和 tooltip 的度量在这里才对得上。
             if (root.localScale != win.localScale) { root.localScale = win.localScale; fresh = true; }
-            root.localRotation = Quaternion.identity;
+            if (root.localRotation != Quaternion.identity) root.localRotation = Quaternion.identity;
             return fresh;
+        }
+
+        private static void SyncRootCanvas(RectTransform parent)
+        {
+            if (rootCanvas == null || parent == null) return;
+            if (parentCanvas == null || !ReferenceEquals(parentCanvasOwner, parent))
+            {
+                Canvas p = parent.GetComponentInParent<Canvas>();
+                Canvas r = p != null ? (p.overrideSorting ? p : p.rootCanvas) : null;
+                parentCanvas = r != null ? r : p;
+                parentCanvasOwner = parent;
+            }
+            if (parentCanvas == null) return;
+            int targetLayer = parentCanvas.sortingLayerID;
+            int targetOrder = parentCanvas.sortingOrder + 1;
+            if (!rootCanvas.overrideSorting) rootCanvas.overrideSorting = true;
+            if (rootCanvas.sortingLayerID != targetLayer) rootCanvas.sortingLayerID = targetLayer;
+            if (rootCanvas.sortingOrder != targetOrder) rootCanvas.sortingOrder = targetOrder;
+        }
+
+        private static void Raise()
+        {
+            if (root == null) return;
+            if (rootCanvas == null || !rootCanvas.overrideSorting)
+            {
+                Transform p = root.parent;
+                if (p != null && root.GetSiblingIndex() != p.childCount - 1) root.SetAsLastSibling();
+            }
         }
 
         // ---------------------------------------------------------------- 构建
@@ -116,17 +159,24 @@ namespace SectionedTooltips
 
         private static TMP_FontAsset lineFont;
         private static float lineFontSize = -1f, lineHeight;
+        private static bool lineCjk;
 
-        /// tooltip 文字第一行的高度，用文字自己的单位。读它要整个重排一遍（ForceMeshUpdate），满容器时这占了估价单大半构建时间，而它只跟字体和字号有关：每种算一次。
+        /// 稳定的单行高度（文字自己的单位），按（字体、字号、是否 CJK）缓存。
+        /// 用固定样本量，不依赖当前物品第一行恰好是纯 ASCII 还是含汉字（避免字体模组下行高抖动），也免去对整段 tooltip 做 ForceMeshUpdate。
         private static float LineHeight(TMP_Text tmp)
         {
-            if (ReferenceEquals(tmp.font, lineFont) && tmp.fontSize == lineFontSize) return lineHeight;
-            tmp.ForceMeshUpdate();
-            TMP_TextInfo ti = tmp.textInfo;
-            if (ti == null || ti.lineCount == 0) return tmp.fontSize * 1.25f; // 还没有排版结果：不缓存
+            bool cjk = TextUnits.CjkLocale;
+            if (tmp.font != null && ReferenceEquals(tmp.font, lineFont) && tmp.fontSize == lineFontSize && cjk == lineCjk)
+                return lineHeight;
+            if (tmp.font == null) return tmp.fontSize * 1.25f;
+            float h = tmp.GetPreferredValues(cjk ? "Ag中" : "Ag").y;
+            float marginY = tmp.margin.y + tmp.margin.w;
+            if (marginY > 0f && h > marginY) h -= marginY;
+            if (h <= 0f) return tmp.fontSize * 1.25f;
             lineFont = tmp.font;
             lineFontSize = tmp.fontSize;
-            lineHeight = ti.lineInfo[0].ascender - ti.lineInfo[0].descender;
+            lineCjk = cjk;
+            lineHeight = h;
             return lineHeight;
         }
 
@@ -430,7 +480,8 @@ namespace SectionedTooltips
             float y = tr.y;
             if (y - h < screen.yMin) y = screen.yMin + h;
             if (y > screen.yMax) y = screen.yMax;
-            root.localPosition = new Vector3(Mathf.Round(x), Mathf.Round(y), 0f);
+            Vector3 next = new Vector3(Mathf.Round(x), Mathf.Round(y), 0f);
+            if ((root.localPosition - next).sqrMagnitude > 0.01f) root.localPosition = next;
         }
 
         /// 可见区域，用父节点的坐标。tooltip 的父节点是个零尺寸的容器，所以从铺满屏幕的根 canvas 取。

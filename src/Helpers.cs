@@ -38,9 +38,12 @@ namespace SectionedTooltips
 
         internal static int Apply(Harmony h)
         {
+            if (h == null) return 0;
             harmony = h;
             prefix = new HarmonyMethod(AccessTools.Method(typeof(Helpers), "Prefix"));
+            prefix.priority = Priority.First;
             postfix = new HarmonyMethod(AccessTools.Method(typeof(Helpers), "Postfix"));
+            postfix.priority = Priority.Last;
 
             R("GeneralHelper:CreateGeneralItemTooltip", AccessTools.Method(typeof(GeneralHelper), "CreateGeneralItemTooltip", Sig), Sections.Title);
             OrdStolen = R("StolenHelper:CreateStolenItemTooltip", AccessTools.Method(typeof(StolenHelper), "CreateStolenItemTooltip", Sig), Sections.Title);
@@ -165,14 +168,23 @@ namespace SectionedTooltips
             return ord;
         }
 
-        private static void Prefix(MethodBase __originalMethod, RichTextBuilder __0)
+        private static void Prefix(MethodBase __originalMethod, RichTextBuilder __0, out bool __state)
         {
-            Capture.Enter(__originalMethod, __0);
+            __state = false;
+            if (__0 == null || Capture.Top == null) return;
+            try
+            {
+                Capture.Enter(__originalMethod, __0);
+                __state = true;
+            }
+            catch { }
         }
 
-        private static void Postfix(RichTextBuilder __0)
+        private static void Postfix(RichTextBuilder __0, bool __state)
         {
-            Capture.Exit(__0);
+            if (!__state) return;
+            try { Capture.Exit(__0); }
+            catch { }
         }
     }
 }

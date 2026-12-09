@@ -77,6 +77,7 @@ namespace SectionedTooltips
                 // 挪到“状态”当普通的一对，和别的分数一样出条。
                 if (key == Sections.Label && row.IsPair && HasFractionBar(row))
                 {
+                    row.FromLabel = true;
                     if (cur == null || cur.Key != Sections.Condition) { cur = new Block(); cur.Key = Sections.Condition; blocks.Add(cur); }
                     cur.Rows.Add(row);
                     continue;
@@ -95,6 +96,7 @@ namespace SectionedTooltips
                 if (row.IsPair && key != Sections.Value && opt.Ticket) SplitPercentList(cur, row);
             }
             MergeSplitSections(blocks);
+            DedupeConditionRows(blocks);
             if (opt.Ticket) LiquidTables(blocks);
             return blocks;
         }
@@ -150,6 +152,44 @@ namespace SectionedTooltips
                     break;
                 }
             }
+        }
+
+        /// 标签行里的耐久度（“[标签] 耐久度 400/400”）被挪进状态节后，如果状态节里已经有正式的同类耐久度行
+        /// （如游戏自带或物品详情写的“耐久度：400/400”“真实耐久度：150/400（显示 400/400）”），去掉重复的那条标签行。
+        private static void DedupeConditionRows(List<Block> blocks)
+        {
+            for (int b = 0; b < blocks.Count; b++)
+            {
+                Block bl = blocks[b];
+                if (bl.Key != Sections.Condition || bl.Rows.Count < 2) continue;
+                for (int i = bl.Rows.Count - 1; i >= 0; i--)
+                {
+                    Row row = bl.Rows[i];
+                    if (!row.FromLabel || !row.IsPair) continue;
+                    float la, lb;
+                    if (!TextRules.ReadFraction(TextUnits.Plain(row.Value), opt.TemplateKnown, opt.TemplatePrefix, opt.TemplateMid, out la, out lb)) continue;
+                    if (HasConditionMatch(bl.Rows, la, lb)) bl.Rows.RemoveAt(i);
+                }
+            }
+        }
+
+        private static bool HasConditionMatch(List<Row> rows, float la, float lb)
+        {
+            for (int j = 0; j < rows.Count; j++)
+            {
+                Row other = rows[j];
+                if (other.FromLabel || !other.IsPair) continue;
+                string ov = TextUnits.Plain(other.Value);
+                float oa, ob;
+                bool hasPrimary = TextRules.ReadFraction(ov, opt.TemplateKnown, opt.TemplatePrefix, opt.TemplateMid, out oa, out ob);
+                if (hasPrimary && Math.Abs(la - oa) < 0.001f && Math.Abs(lb - ob) < 0.001f) return true;
+                float sa, sb;
+                if (TextRules.ParenFraction(ov, out sa, out sb) && Math.Abs(la - sa) < 0.001f && Math.Abs(lb - sb) < 0.001f)
+                {
+                    if ((hasPrimary && Math.Abs(lb - ob) < 0.001f) || (!hasPrimary && HasFractionBar(other))) return true;
+                }
+            }
+            return false;
         }
 
         // ---------------------------------------------------------------- 标签和数值拆列

@@ -99,7 +99,7 @@ namespace SectionedTooltips
                 string reading = bar != null ? InkRich(row.Segs, Ink) : null;
                 if (bar != null && c.Measure(reading, size) <= inner * 0.5f)
                 {
-                    float lh = Mathf.Ceil(c.Size(" ", size).y);
+                    float lh = SampleLineH(c, size);
                     TextMeshProUGUI r = Text(c, size, reading, Color.white, 0f);
                     Vector2 rs = r.rectTransform.sizeDelta;
                     Ui.Move(r.rectTransform, c.W - c.Pad - rs.x, y);
@@ -108,11 +108,11 @@ namespace SectionedTooltips
                 }
                 if (bar != null)
                 {
-                    float lh = Mathf.Ceil(c.Size(" ", size).y); // 这一行的行高
+                    float lh = SampleLineH(c, size); // 这一行的行高
                     DrawBar(c, bar, x, y, BarWidth(c), lh);
                     x += BarWidth(c) + c.Gap;
                 }
-                TextMeshProUGUI t = Text(c, size, InkRich(row.Segs, Ink), Color.white, c.W - c.Pad - x);
+                TextMeshProUGUI t = Text(c, size, InkRich(row.Segs, Ink), Color.white, Mathf.Max(size * 2f, c.W - c.Pad - x));
                 Ui.Move(t.rectTransform, x, y);
                 return y + t.rectTransform.sizeDelta.y;
             }
@@ -121,8 +121,9 @@ namespace SectionedTooltips
             BarMark vbar = BarOf(row.Value);
             float barW = vbar != null ? BarWidth(c) + c.Gap : 0f;
             string labelRich = InkRich(row.Label, InkSoft), valueRich = InkRich(row.Value, Ink);
-            TextMeshProUGUI label = Text(c, size, labelRich, Color.white, c.Measure(labelRich, size) > inner ? inner : 0f);
-            TextMeshProUGUI value = Text(c, size, valueRich, Color.white, c.Measure(valueRich, size) > inner - barW ? inner - barW : 0f);
+            float lRoom = Mathf.Max(size * 2f, inner), vRoom = Mathf.Max(size * 2f, inner - barW);
+            TextMeshProUGUI label = Text(c, size, labelRich, Color.white, c.Measure(labelRich, size) > lRoom ? lRoom : 0f);
+            TextMeshProUGUI value = Text(c, size, valueRich, Color.white, c.Measure(valueRich, size) > vRoom ? vRoom : 0f);
             Vector2 ls = label.rectTransform.sizeDelta, vs = value.rectTransform.sizeDelta;
             float lineH = Mathf.Max(ls.y, vs.y);
 
