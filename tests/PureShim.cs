@@ -30,6 +30,13 @@ internal sealed class UISettings
     internal float GetCharWidthScale() { return Scale; }
 }
 
+internal sealed class RichTextBuilder { }
+
+internal static class LocHelper
+{
+    internal static string GetCurrentLocaleCode() { return "zh-CN"; }
+}
+
 namespace UnityEngine
 {
     /// BarMark.Rgb 的类型；离线不看它的值。
@@ -50,5 +57,12 @@ namespace SectionedTooltips
     internal static class SectionedTooltipsMod
     {
         internal static string L(string key) { return key; }
+        internal static void Log(string message) { }
+    }
+
+    internal static class Settings
+    {
+        internal sealed class Switch { internal bool Value; }
+        internal static Switch Debug;
     }
 }

@@ -24,12 +24,14 @@ Probably Stolen 的物品 tooltip 重排版。把原版那一段文字换成一�
 ```bat
 set MANAGED=..\..\Probably Stolen_Data\Managed
 set CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe
+if not exist bin mkdir bin
 
-"%CSC%" -nologo -target:library -optimize+ -nostdlib+ -noconfig -warn:4 -nowarn:1701,1702 ^
+"%CSC%" -nologo -langversion:5 -target:library -optimize+ -nostdlib+ -noconfig -warn:4 -nowarn:1701,1702 ^
   -out:bin\SectionedTooltips.dll ^
   -r:"%MANAGED%\mscorlib.dll" -r:"%MANAGED%\netstandard.dll" -r:"%MANAGED%\System.dll" -r:"%MANAGED%\System.Core.dll" ^
   -r:"%MANAGED%\Assembly-CSharp.dll" -r:"%MANAGED%\0Harmony.dll" ^
   -r:"%MANAGED%\UnityEngine.dll" -r:"%MANAGED%\UnityEngine.CoreModule.dll" ^
+  -r:"%MANAGED%\UnityEngine.InputLegacyModule.dll" ^
   -r:"%MANAGED%\UnityEngine.UI.dll" -r:"%MANAGED%\UnityEngine.UIModule.dll" -r:"%MANAGED%\Unity.TextMeshPro.dll" ^
   -r:"%MANAGED%\UnityEngine.TextRenderingModule.dll" -r:"%MANAGED%\UnityEngine.TextCoreFontEngineModule.dll" ^
   src\*.cs

@@ -18,6 +18,7 @@ namespace SectionedTooltips
         private static PixelWindow boxWindow;
         private static LayoutResult builtFor;
         private static GameItemElement builtItem;
+        private static GameItemElement builtSourceItem;
         /// 当前这张是完整的还是收起的。
         private static bool builtFull;
         private static Vector2 cardSize;
@@ -27,6 +28,7 @@ namespace SectionedTooltips
         {
             public LayoutResult For;
             public GameItemElement Item;
+            public GameItemElement SourceItem;
             public int Version;
             public RectTransform Card;
             public Vector2 Size;
@@ -40,10 +42,9 @@ namespace SectionedTooltips
         /// 最近显示过的在前；当前这张也在里面。
         private static readonly List<Built> slips = new List<Built>();
         private static int lastBuildFrame = -10;
-        /// 推迟到下一帧再建的物品（见 BuildNow）。
-        private static GameItemElement waitingItem;
         private static CanvasGroup faded;
         private static RectTransform fadedWin;
+        private static float originalAlpha;
         private static Canvas rootCanvas;
         private static Canvas parentCanvas;
         private static RectTransform parentCanvasOwner;
@@ -67,7 +68,7 @@ namespace SectionedTooltips
         /// 这一帧显示的单子（截图用）。
         static partial void DevShown(GameItemElement item);
 
-        internal static void Show(PixelWindow window, TMP_Text tmp, LayoutResult r, GameItemElement item)
+        internal static void Show(PixelWindow window, TMP_Text tmp, LayoutResult r, GameItemElement item, GameItemElement sourceItem)
         {
             RectTransform win = window != null ? window.rectTransform : null;
             RectTransform parent = win != null ? win.parent as RectTransform : null;
@@ -100,16 +101,21 @@ namespace SectionedTooltips
             SyncRootCanvas(parent);
             DevBeforeShow(tmp, item, parent, win);
             bool full = Expand.Full;
-            bool current = !fresh && card != null && ReferenceEquals(builtFor, r) && ReferenceEquals(builtItem, item) && builtFull == full;
-            if (!current && (Reuse(r, item, full) || BuildNow(item, hidden)))
+            bool current = !fresh && card != null && ReferenceEquals(builtFor, r) && ReferenceEquals(builtItem, item)
+                && ReferenceEquals(builtSourceItem, sourceItem) && builtFull == full;
+            if (!current && !Reuse(r, item, sourceItem, full))
             {
-                if (card == null || !ReferenceEquals(builtFor, r) || !ReferenceEquals(builtItem, item) || builtFull != full)
+                if (!BuildNow(sourceItem, hidden))
                 {
-                    // 窗口的高和宽换成卡片单位：比窗口高的单子分栏，分栏后比窗口宽的整张缩小（见 BuildCard）。
-                    float sy = Mathf.Abs(root.localScale.y), sx = Mathf.Abs(root.localScale.x);
-                    Rect screen = Panels.ScreenRect(parent, win);
-                    Build(tmp, r, item, full, sy > 0f ? screen.height / sy : float.MaxValue, sx > 0f ? screen.width / sx : float.MaxValue);
+                    // 等到下一帧再建，期间显示游戏刚生成的当前物品提示。
+                    root.gameObject.SetActive(false);
+                    RestoreFade();
+                    return;
                 }
+                // 窗口的高和宽换成卡片单位：比窗口高的单子分栏，分栏后比窗口宽的整张缩小（见 BuildCard）。
+                float sy = Mathf.Abs(root.localScale.y), sx = Mathf.Abs(root.localScale.x);
+                Rect screen = Panels.ScreenRect(parent, win);
+                Build(tmp, r, item, sourceItem, full, sy > 0f ? screen.height / sy : float.MaxValue, sx > 0f ? screen.width / sx : float.MaxValue);
             }
             if (card != null && !card.gameObject.activeSelf) card.gameObject.SetActive(true);
             Position(parent, win);
@@ -124,7 +130,13 @@ namespace SectionedTooltips
             {
                 root.gameObject.SetActive(false);
             }
-            if (faded != null) faded.alpha = 1f;
+            RestoreFade();
+        }
+
+        private static void RestoreFade()
+        {
+            // 其他模组如果刚改过透明度，保留它的新值。
+            if (faded != null && faded.alpha == 0f) faded.alpha = originalAlpha;
             faded = null;
             fadedWin = null;
         }
@@ -132,18 +144,19 @@ namespace SectionedTooltips
         /// 把游戏自己的 tooltip 窗口淡出（它照常排版、跟着鼠标）。
         private static void Fade(RectTransform win)
         {
-            if (faded != null && !ReferenceEquals(fadedWin, win))
+            if (faded == null || !ReferenceEquals(fadedWin, win))
             {
-                faded.alpha = 1f;
-                faded = null;
-                fadedWin = null;
+                RestoreFade();
+                faded = win.GetComponent<CanvasGroup>();
+                if (faded == null) faded = win.gameObject.AddComponent<CanvasGroup>();
+                fadedWin = win;
+                originalAlpha = faded.alpha;
             }
-            // 显示期间每帧都要：只有窗口换了才重新取它的 CanvasGroup。
-            CanvasGroup cg = faded != null && ReferenceEquals(fadedWin, win) ? faded : win.GetComponent<CanvasGroup>();
-            if (cg == null) cg = win.gameObject.AddComponent<CanvasGroup>();
-            if (cg.alpha != 0f) cg.alpha = 0f;
-            faded = cg;
-            fadedWin = win;
+            if (faded.alpha != 0f)
+            {
+                originalAlpha = faded.alpha;
+                faded.alpha = 0f;
+            }
         }
 
         private static bool EnsureRoot(RectTransform parent, RectTransform win)
@@ -175,6 +188,7 @@ namespace SectionedTooltips
                 pack = null;
                 builtFor = null;
                 builtItem = null;
+                builtSourceItem = null;
                 lastPack = null;
                 cachedBadge = null;
                 badgeMissParent = null;
@@ -335,12 +349,13 @@ namespace SectionedTooltips
         }
 
         /// 如果这个排版和物品有存好的估价单，就显示它。
-        private static bool Reuse(LayoutResult r, GameItemElement item, bool full)
+        private static bool Reuse(LayoutResult r, GameItemElement item, GameItemElement sourceItem, bool full)
         {
             for (int i = 0; i < slips.Count; i++)
             {
                 Built s = slips[i];
-                if (!ReferenceEquals(s.For, r) || !ReferenceEquals(s.Item, item) || s.Version != Settings.Version || s.Card == null || s.Full != full) continue;
+                if (!ReferenceEquals(s.For, r) || !ReferenceEquals(s.Item, item) || !ReferenceEquals(s.SourceItem, sourceItem)
+                    || s.Version != Settings.Version || s.Card == null || s.Full != full) continue;
                 slips.RemoveAt(i);
                 slips.Insert(0, s);
                 if (card != null && card != s.Card) card.gameObject.SetActive(false);
@@ -348,6 +363,7 @@ namespace SectionedTooltips
                 cardSize = s.Size;
                 builtFor = s.For;
                 builtItem = s.Item;
+                builtSourceItem = s.SourceItem;
                 builtFull = s.Full;
                 pack = s.Pack;
                 card.gameObject.SetActive(true);
@@ -356,12 +372,11 @@ namespace SectionedTooltips
             return false;
         }
 
-        /// 这一帧要不要建这张估价单。鼠标扫货架时几乎每帧换一个物品，每次都建会掉帧；构建完的下一帧才第一次见到的物品先等一帧（上一张留着），这样扫过时最多隔帧建，只是路过的物品直接跳过。
-        private static bool BuildNow(GameItemElement item, bool hidden)
+        /// 刚建过单子时，新物品等一帧再建；连续悬停在同一件上时正常更新。
+        private static bool BuildNow(GameItemElement sourceItem, bool hidden)
         {
-            if (hidden || card == null || ReferenceEquals(item, waitingItem)) return true;
-            waitingItem = item;
-            return Time.frameCount - lastBuildFrame > 1;
+            return hidden || card == null || ReferenceEquals(sourceItem, builtSourceItem)
+                || Time.frameCount - lastBuildFrame > 1;
         }
 
         /// 上次建失败的排版和物品；见 Show。
@@ -369,11 +384,11 @@ namespace SectionedTooltips
         private static GameItemElement failedItem;
 
         /// 构建估价单，失败就把画到一半的丢掉：半张卡片绝不能当成这个物品的成品显示（Show 会一直显示它，而且永远不会销毁）。
-        private static void Build(TMP_Text tmp, LayoutResult r, GameItemElement item, bool full, float room, float roomW)
+        private static void Build(TMP_Text tmp, LayoutResult r, GameItemElement item, GameItemElement sourceItem, bool full, float room, float roomW)
         {
             try
             {
-                BuildFlow(tmp, r, item, full, room, roomW);
+                BuildFlow(tmp, r, item, full, room, roomW, sourceItem);
                 Fuse.Ok(Fuse.TicketKey);
             }
             catch (Exception e)
@@ -383,6 +398,7 @@ namespace SectionedTooltips
                 pack = null;
                 builtFor = null;
                 builtItem = null;
+                builtSourceItem = null;
                 failedFor = r;
                 failedItem = item;
                 Fuse.Fail(Fuse.TicketKey, e);
@@ -400,7 +416,8 @@ namespace SectionedTooltips
                 Built s = slips[i];
                 if (s.Card == card) slips.RemoveAt(i);
                 else if (s.Card == null || s.Version != Settings.Version || slips.Count >= KeptSlips
-                    || (ReferenceEquals(s.Item, item) && (s.Full == builtFull || !ReferenceEquals(s.For, r))))
+                    || (ReferenceEquals(s.Item, item) && (s.Full == builtFull && ReferenceEquals(s.SourceItem, builtSourceItem)
+                        || !ReferenceEquals(s.For, r))))
                 {
                     Drop(s.Card);
                     slips.RemoveAt(i);
@@ -409,6 +426,7 @@ namespace SectionedTooltips
             Built b = new Built();
             b.For = r;
             b.Item = item;
+            b.SourceItem = builtSourceItem;
             b.Version = Settings.Version;
             b.Card = card;
             b.Size = cardSize;

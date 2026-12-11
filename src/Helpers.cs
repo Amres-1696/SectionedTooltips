@@ -39,6 +39,11 @@ namespace SectionedTooltips
         internal static int Apply(Harmony h)
         {
             if (h == null) return 0;
+            names.Clear();
+            keys.Clear();
+            ordinals.Clear();
+            patched = 0;
+            OrdStolen = OrdContraband = OrdBarterLast = OrdModsLate = OrdContainer = -1;
             harmony = h;
             prefix = new HarmonyMethod(AccessTools.Method(typeof(Helpers), "Prefix"));
             prefix.priority = Priority.First;

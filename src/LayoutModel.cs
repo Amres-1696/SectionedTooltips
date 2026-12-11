@@ -107,6 +107,7 @@ namespace SectionedTooltips
         public List<Block> Blocks;
         /// 侧边面板的数据；没有面板时为 null。
         public ContentsInfo Contents;
+        public int ContentsSignature;
         public LiquidInfo Liquid;
     }
 

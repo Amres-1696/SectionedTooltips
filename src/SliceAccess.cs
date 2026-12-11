@@ -43,7 +43,7 @@ namespace SectionedTooltips
             return b == null ? null : fSlices.GetValue(b) as IList;
         }
 
-        /// builder 内容的轻量指纹，用来复用排版。tooltip 打开期间每帧都跑，所以只读文本：颜色和标记字段会装箱，每帧每个 slice 一次分配，而且文本不变颜色也不会变。
+        /// 排版读取的文字、样式和换行都参与指纹。命中缓存时不用构造 Seg。
         internal static int Hash(IList slices)
         {
             unchecked
@@ -51,8 +51,19 @@ namespace SectionedTooltips
                 int h = 17 + slices.Count;
                 for (int i = 0; i < slices.Count; i++)
                 {
-                    string t = (string)fText.GetValue(slices[i]);
+                    object slice = slices[i];
+                    string t = (string)fText.GetValue(slice);
                     h = h * 31 + (t == null ? 0 : t.GetHashCode());
+                    int flags = ((bool)fBold.GetValue(slice) ? 1 : 0)
+                        | ((bool)fItalic.GetValue(slice) ? 2 : 0)
+                        | ((bool)fUnderline.GetValue(slice) ? 4 : 0)
+                        | ((bool)fStrike.GetValue(slice) ? 8 : 0)
+                        | ((bool)fNewLine.GetValue(slice) ? 16 : 0);
+                    h = h * 31 + flags;
+                    h = h * 31 + (int)(Palette)fColor.GetValue(slice);
+                    h = h * 31 + (int)(Palette)fBg.GetValue(slice);
+                    h = h * 31 + (int)(Palette)fUl.GetValue(slice);
+                    h = h * 31 + (int)(Palette)fSt.GetValue(slice);
                 }
                 return h;
             }

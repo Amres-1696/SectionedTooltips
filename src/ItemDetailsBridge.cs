@@ -72,7 +72,7 @@ namespace SectionedTooltips
             if (item == null) return null;
             try
             {
-                if (!Settings.On(Settings.Enabled)) return null;
+                if (!SectionedTooltipsMod.Active || !Settings.On(Settings.Enabled)) return null;
                 // 已经熔断时不画任何东西，别把内容物也从它那里要过来。
                 if (Fuse.IsOpen(Fuse.LayoutKey) || Fuse.IsOpen(Fuse.TicketKey)) return null;
                 int options = NativeProgressBars | FlowingText;
@@ -85,7 +85,7 @@ namespace SectionedTooltips
         /// <summary>这一件的内容物确实由我们画；上锁、密封的箱子留给 Item Details。</summary>
         private static bool DrawsContentsNow(GameItem item)
         {
-            if (item == null || !Settings.On(Settings.ContentsPanel)) return false;
+            if (item == null || ItemDrawerTooltip.IsInventoriedDrawer(item) || !Settings.On(Settings.ContentsPanel)) return false;
             try { return ContentsInfo.Signature(item) != 0; }
             catch { return false; }
         }

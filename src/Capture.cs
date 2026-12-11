@@ -37,6 +37,34 @@ namespace SectionedTooltips
             Marks.Clear();
             Bars.Clear();
         }
+
+        // 同样的文字可以来自不同的小节，也可以代表不同的进度条。
+        internal int HashMarks(int hash)
+        {
+            unchecked
+            {
+                if (Marks.Count == 0 && Bars.Count == 0) return hash;
+                hash = hash * 31 + Marks.Count;
+                for (int i = 0; i < Marks.Count; i++)
+                {
+                    Mark mark = Marks[i];
+                    hash = hash * 31 + mark.Ord;
+                    hash = hash * 31 + mark.Start;
+                    hash = hash * 31 + mark.End;
+                }
+                hash = hash * 31 + Bars.Count;
+                for (int i = 0; i < Bars.Count; i++)
+                {
+                    BarMark bar = Bars[i];
+                    hash = hash * 31 + bar.Start;
+                    hash = hash * 31 + bar.End;
+                    hash = hash * 31 + bar.Ratio.GetHashCode();
+                    hash = hash * 31 + (int)bar.Color;
+                    hash = hash * 31 + (int)bar.Background;
+                }
+                return hash;
+            }
+        }
     }
 
     internal static class Capture
@@ -56,9 +84,20 @@ namespace SectionedTooltips
 
         internal static void Pop()
         {
-            if (stack.Count == 0) return;
+            Release(Detach());
+        }
+
+        internal static Frame Detach()
+        {
+            if (stack.Count == 0) return null;
             Frame f = stack[stack.Count - 1];
             stack.RemoveAt(stack.Count - 1);
+            return f;
+        }
+
+        internal static void Release(Frame f)
+        {
+            if (f == null) return;
             f.Reset(null);
             pool.Add(f);
         }
