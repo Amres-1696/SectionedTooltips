@@ -70,13 +70,14 @@ namespace SectionedTooltips
                         }
                         else if (bl.Key == Sections.Value)
                         {
-                            if (p.Price == null && row.IsPair && LeadingNumber(TextUnits.Plain(row.Value)).Length > 0)
+                            if (p.Price == null && row.IsPair && LocTemplates.IsPriceLabel(TextUnits.Plain(row.Label).Trim())
+                                && LeadingNumber(TextUnits.Plain(row.Value)).Length > 0)
                             {
                                 p.Price = row;
                                 List<Seg> note, tail;
                                 SplitPrice(row.Value, out note, out tail);
                                 // “预估价值：1478，基础价值：1478”：没有括号，逗号后面又是另一个值。
-                                string notePlain = TextUnits.Plain(note).Trim().TrimStart('，', ',').Trim();
+                                string notePlain = TextUnits.Plain(note).Trim().TrimStart('，', ',', '、').Trim();
                                 if (tail.Count == 0 && notePlain.IndexOfAny(new char[] { '（', '(' }) < 0 && PairFromPlain(notePlain) != null)
                                 {
                                     tail = note;
@@ -84,7 +85,7 @@ namespace SectionedTooltips
                                 }
                                 p.NoteSegs = note;
                                 // “售价：50（进价 50） 标价：50”：括号后面的标价单独占一行。
-                                Row extra = PairFromPlain(TextUnits.Plain(tail).Trim().TrimStart('，', ','));
+                                Row extra = PairFromPlain(TextUnits.Plain(tail).Trim().TrimStart('，', ',', '、'));
                                 // 和售价一样的标价等于没说。
                                 if (extra != null && !SamePrice(p, extra)) p.Prices.Add(extra);
                             }
@@ -121,7 +122,8 @@ namespace SectionedTooltips
         /// row 是不是只是把大字价格又说了一遍（“售价：1680”下面的“标价：1680”）。
         private static bool SamePrice(Parts p, Row row)
         {
-            return p.Price != null && row.IsPair && TextUnits.Plain(row.Value).Trim() == LeadingNumber(TextUnits.Plain(p.Price.Value));
+            return p.Price != null && row.IsPair && LocTemplates.IsListPriceLabel(TextUnits.Plain(row.Label).Trim())
+                && TextUnits.Plain(row.Value).Trim() == LeadingNumber(TextUnits.Plain(p.Price.Value));
         }
 
         /// 去掉游戏“[标签]”前缀后的标签行：“破旧 -75%”。
@@ -441,8 +443,14 @@ namespace SectionedTooltips
         {
             s = s.Trim();
             int end = 0;
-            while (end < s.Length && (char.IsDigit(s[end]) || s[end] == '.' || s[end] == ',' || (end == 0 && s[end] == '-'))) end++;
-            return end > 0 && char.IsDigit(s[end - 1]) ? s.Substring(0, end) : "";
+            for (int i = 0; i < s.Length; i++)
+            {
+                char ch = s[i];
+                if (char.IsDigit(ch)) end = i + 1;
+                else if (ch != '.' && ch != ',' && (i != 0 || ch != '-')) break;
+            }
+            // “Est. Value: 300, Base Value: 250” 里的逗号分隔明细，数字结束在前一位。
+            return s.Substring(0, end);
         }
 
         /// 把价格数值“50（进价 50） 标价：50”拆成数字后面到右括号之前的部分（note），以及之后的部分（tail），颜色保留。

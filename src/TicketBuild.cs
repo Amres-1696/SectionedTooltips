@@ -171,12 +171,12 @@ namespace SectionedTooltips
 
         /// 建单子：比窗口高时按行分块重建一次，这样一节太长也能从中间断到下一栏。平常一节一块，物体少一些。
         /// full：建完整的还是收起的；room、roomW：窗口的高和宽（卡片单位）。
-        private static void BuildFlow(TMP_Text tmp, LayoutResult r, GameItemElement item, bool full, float room, float roomW)
+        private static void BuildFlow(TMP_Text tmp, LayoutResult r, GameItemElement item, bool full, float room, float roomW, GameItemElement sourceItem = null)
         {
-            if (BuildCard(tmp, r, item, full, room, roomW, false)) return;
+            if (BuildCard(tmp, r, item, sourceItem, full, room, roomW, false)) return;
             Drop(card);
             card = null;
-            BuildCard(tmp, r, item, full, room, roomW, true);
+            BuildCard(tmp, r, item, sourceItem, full, room, roomW, true);
         }
 
         /// 这张单子实际要画的排版。收起价格影响因素时，附加信息里那几行（“市场  日用品救济行动 -40%”、“黑市溢价  +70%”）先拿掉；
@@ -230,16 +230,16 @@ namespace SectionedTooltips
         }
 
         /// 建一张单子。fine：每行另起一块（见 BuildFlow）。单子比窗口高、还没按行分块时返回 false：这张半成品不要了，调用方按行分块重建。
-        private static bool BuildCard(TMP_Text tmp, LayoutResult source, GameItemElement item, bool full, float room, float roomW, bool fine)
+        private static bool BuildCard(TMP_Text tmp, LayoutResult source, GameItemElement item, GameItemElement sourceItem, bool full, float room, float roomW, bool fine)
         {
             // 上一张卡片留着，只是隐藏，鼠标回到它的物品时直接用。
             if (card != null) card.gameObject.SetActive(false);
             builtFor = source;
             pack = null;
             builtItem = item;
+            builtSourceItem = sourceItem;
             builtFull = full;
             lastBuildFrame = Time.frameCount;
-            waitingItem = null;
             StartProbe();
 
             Ctx c = new Ctx();
@@ -367,7 +367,7 @@ namespace SectionedTooltips
             Begin(c, pieces, y, false);
             if (c.FoldDesc && p.Desc.Count > 0) Folded(c, "fold_desc");
             else y = Description(c, p, item, y);
-            if (!c.FoldMods) y = ModSource(c, item, y);
+            if (!c.FoldMods) y = ModSource(c, sourceItem ?? item, y);
             if (c.Folded.Count > 0) y = FoldHint(c, y);
             End(c, y);
             Step("description");

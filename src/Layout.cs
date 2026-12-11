@@ -28,6 +28,7 @@ namespace SectionedTooltips
         /// 最近一次排版的物品和结果（也就是这一帧的 tooltip）。
         internal static GameItem LastItem;
         internal static LayoutResult LastResult;
+        internal static int LastFrame = -1;
 
         internal static void Apply(Frame f, RichTextBuilder b)
         {
@@ -40,18 +41,25 @@ namespace SectionedTooltips
             frameLayoutMs = frameSignatureMs = frameContentsMs = 0.0;
             frameFresh = false;
             bool contentsPanel = Settings.On(Settings.ContentsPanel);
+            // 只有 helper 确实写进了这个 builder，marks 才描述它。
+            bool ours = f.Builder == null || ReferenceEquals(f.Builder, b);
             int hash = SliceAccess.Hash(slices);
+            if (ours) hash = f.HashMarks(hash);
             // tooltip 文本不变，内容物面板也可能变（比如“双击打开”）。
-            if (contentsPanel) hash = unchecked(hash * 397) ^ ContentsInfo.Signature(f.Item);
+            int contentsSignature = contentsPanel ? ContentsInfo.Signature(f.Item) : 0;
+            var compatData = Compat.ReadLayoutData(b);
+            if (compatData.Signature != 0) hash = unchecked(hash * 397) ^ compatData.Signature;
             if (timer != null) frameSignatureMs = timer.Elapsed.TotalMilliseconds;
             Cached hit = Find(f.Item);
             // dev 构建的压力测试要这件物品分节前的行，不能走缓存。
             bool stress = Dev.WantsStress(f.Item);
-            if (hit != null && hit.Hash == hash && hit.Version == Settings.Version && !stress)
+            if (hit != null && hit.Hash == hash && hit.Result.ContentsSignature == contentsSignature
+                && hit.Version == Settings.Version && !stress)
             {
                 if (hit.Output != null) Swap(b, hit.Output);
                 LastItem = f.Item;
                 LastResult = hit.Result;
+                LastFrame = UnityEngine.Time.frameCount;
                 if (timer != null) frameLayoutMs = timer.Elapsed.TotalMilliseconds;
                 return;
             }
@@ -62,8 +70,6 @@ namespace SectionedTooltips
             List<Seg> segs = new List<Seg>(slices.Count);
             for (int i = 0; i < slices.Count; i++) segs.Add(SliceAccess.Read(slices[i]));
 
-            // 只有 helper 确实写进了这个 builder，marks 才描述它。
-            bool ours = f.Builder == null || ReferenceEquals(f.Builder, b);
             List<Mark> marks = ours ? f.Marks : new List<Mark>();
             if (ours) MarkBars(segs, f.Bars);
 
@@ -72,9 +78,10 @@ namespace SectionedTooltips
             List<Line> lines = SplitLines(segs, keyOf, ordOf);
             Dev.LinesSplit(lines);
             // 其他模组写的行先修成我们认识的样子（归到对应小节、换成我们画的条），再做下面的筛选。
-            Compat.Normalize(f.Item, b, lines);
+            Compat.Normalize(f.Item, b, lines, compatData);
             SplitCustomName(lines, f.Item);
             MarkDescription(lines, f.Item);
+            if (f.Item != null && f.Item.IsTag("ADV_GUN_TAG")) RestoreGunStats(lines);
             // 玩家关掉的部分，两种风格都适用。
             bool desc = Settings.On(Settings.ShowDescription), mods = Settings.On(Settings.ShowModInfo);
             if (!desc || !mods) lines.RemoveAll(l => (!desc && l.Key == Sections.Desc) || (!mods && l.Key == Sections.Mods));
@@ -106,6 +113,7 @@ namespace SectionedTooltips
             }
             LayoutResult result = new LayoutResult();
             result.Contents = contents;
+            result.ContentsSignature = contentsSignature;
             result.Liquid = liquid;
             result.Blocks = blocks;
             // 估价单模式原版窗口已透明隐藏，不再生成经典版 RichTextBuilder，省去无效的文字排版与 4 层 TMP 重建。
@@ -146,6 +154,7 @@ namespace SectionedTooltips
             if (output != null) Swap(b, output);
             LastItem = f.Item;
             LastResult = result;
+            LastFrame = UnityEngine.Time.frameCount;
         }
 
         /// 按当前的设置和语言并块、拆列。
@@ -349,6 +358,19 @@ namespace SectionedTooltips
             if (prev < Helpers.OrdBarterLast) return Sections.Value;    // 价格、上锁标记
             if (Helpers.OrdModsLate >= 0 && prev >= Helpers.OrdModsLate && next <= Helpers.OrdContainer) return Sections.Desc;
             return Sections.Info;
+        }
+
+        /// 少了交易区间标记时，其他模组写的枪械数值可能落进价值节。把已有数值放回武器节。
+        private static void RestoreGunStats(List<Line> lines)
+        {
+            for (int i = 0; i < lines.Count; i++)
+            {
+                Line line = lines[i];
+                if (line.Key != Sections.Value) continue;
+                int colon = line.Plain.IndexOfAny(new char[] { ':', '：' });
+                if (colon <= 0 || !LocTemplates.IsGunStatLabel(line.Plain.Substring(0, colon).Trim())) continue;
+                if (TextRules.StartsWithNumber(line.Plain.Substring(colon + 1).TrimStart())) line.Key = Sections.Weapon;
+            }
         }
 
         private static List<Line> SplitLines(List<Seg> segs, string[] keyOf, int[] ordOf)

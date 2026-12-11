@@ -29,13 +29,25 @@ namespace SectionedTooltips
             Start(ItemDetails, ItemDetailsBridge.Unregister);
         }
 
-        /// 拆完行、还没删任何行之前：把其他模组写的行修成我们认识的样子（归到它们声明的小节、换成我们画的条）。
-        /// 每次重新排版跑一次（命中缓存时不跑）。
-        internal static void Normalize(GameItem item, RichTextBuilder builder, List<Line> lines)
+        /// 补充原始 tooltip 文本未体现的第三方数据。
+        internal static ItemDetailsSections.PurificationForecast ReadLayoutData(RichTextBuilder builder)
         {
             if (Usable(ItemDetails))
             {
-                try { ItemDetailsSections.Apply(lines, builder); Fuse.Ok(ItemDetails); }
+                try { return ItemDetailsSections.ReadPurification(builder); }
+                catch (Exception e) { Fuse.Fail(ItemDetails, e); }
+            }
+            return default(ItemDetailsSections.PurificationForecast);
+        }
+
+        /// 拆完行、还没删任何行之前：把其他模组写的行修成我们认识的样子（归到它们声明的小节、换成我们画的条）。
+        /// 每次重新排版跑一次（命中缓存时不跑）。
+        internal static void Normalize(GameItem item, RichTextBuilder builder, List<Line> lines,
+            ItemDetailsSections.PurificationForecast forecast)
+        {
+            if (Usable(ItemDetails))
+            {
+                try { ItemDetailsSections.Apply(lines, builder, forecast); Fuse.Ok(ItemDetails); }
                 catch (Exception e) { Fuse.Fail(ItemDetails, e); }
             }
             if (Usable(AquaSenseKey))

@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Reflection;
 using HarmonyLib;
 using UnityEngine;
 
@@ -23,8 +25,10 @@ namespace SectionedTooltips
         internal static double BasicMs;
 
         [HarmonyPriority(Priority.First)]
-        private static void Prefix(GameItemElement __instance)
+        private static void Prefix(GameItemElement __instance, out bool __state)
         {
+            __state = false;
+            if (!SectionedTooltipsMod.Active) return;
             try
             {
                 if (Capture.Depth == 0 && Settings.Debug != null && Settings.Debug.Value)
@@ -41,17 +45,23 @@ namespace SectionedTooltips
                 }
             }
             catch { }
-            try { Capture.Push(__instance); }
+            try
+            {
+                Capture.Push(__instance);
+                __state = true;
+            }
             catch { }
         }
 
         // 在 finalizer 里排版：它在所有模组的 postfix 之后运行，不管加载顺序，其他模组 postfix 加的文本都能一起排版。
         [HarmonyPriority(Priority.Last)]
-        private static Exception Finalizer(Exception __exception, GameItemElement __instance, RichTextBuilder __result)
+        private static Exception Finalizer(Exception __exception, GameItemElement __instance, RichTextBuilder __result, bool __state)
         {
+            if (!__state) return __exception;
+            bool retained = false;
             try
             {
-                if (__exception == null) Arrange(__instance, __result);
+                if (__exception == null && SectionedTooltipsMod.Active) retained = Arrange(__instance, __result);
             }
             catch (Exception e)
             {
@@ -60,30 +70,37 @@ namespace SectionedTooltips
             }
             finally
             {
-                try { Capture.Pop(); }
+                try
+                {
+                    if (retained) Capture.Detach();
+                    else Capture.Pop();
+                }
                 catch { }
             }
             return __exception;
         }
 
-        private static void Arrange(GameItemElement __instance, RichTextBuilder __result)
+        private static bool Arrange(GameItemElement __instance, RichTextBuilder __result)
         {
             if (Dev.Dumping && __result != null)
             {
                 // dev 构建的全量导出：每件物品自己调 GetTooltipBasic，这里只算分节、写文件
                 try { Layout.Apply(Capture.Top, __result); }
                 catch (Exception e) { Fuse.Fail(Fuse.LayoutKey, e); }
-                return;
+                return false;
             }
-            if (__result == null || Capture.Depth != 1) return;
-            if (Settings.Enabled != null && !Settings.Enabled.Value) return;
-            if (Fuse.IsOpen(Fuse.LayoutKey)) return;
+            if (__result == null || Capture.Depth != 1) return false;
+            if (Settings.Enabled != null && !Settings.Enabled.Value) return false;
+            if (Fuse.IsOpen(Fuse.LayoutKey)) return false;
             bool timing = BasicTimer.IsRunning;
             if (timing)
             {
                 BasicTimer.Stop();
                 BasicMs = BasicTimer.Elapsed.TotalMilliseconds;
             }
+            // 抽屉本体的 builder 只是游戏的回退值；它的自绘没有用上内件 builder 时保留原样。
+            if (ItemDrawerTooltip.IsOuterBase(__instance)) return false;
+            if (ItemDrawerTooltip.Keep(Capture.Top, __result)) return true;
             Dev.BeforeLayout();
             try
             {
@@ -96,6 +113,7 @@ namespace SectionedTooltips
                 // 连续失败到上限就不再排版，工具提示退回原版。
                 Fuse.Fail(Fuse.LayoutKey, e);
             }
+            return false;
         }
     }
 
@@ -116,25 +134,69 @@ namespace SectionedTooltips
         }
     }
 
-    [HarmonyPatch(typeof(GameItemElement), "GetTooltip")]
-    internal static class GetTooltipPatch
+    [HarmonyPatch]
+    internal static class GetItemTooltipPatch
     {
-        [HarmonyPriority(Priority.Last)]
-        private static void Postfix(GameItemElement __instance, RichText __result)
+        internal static IEnumerable<MethodBase> TargetMethods()
         {
-            try { Overlay.Note(__instance, __result); }
+            yield return AccessTools.Method(typeof(GameItemElement), "GetTooltip");
+            yield return AccessTools.Method(typeof(GameItemElement), "GetTooltipAdvanced");
+        }
+
+        [HarmonyPriority(Priority.First)]
+        private static void Prefix(GameItemElement __instance, out ItemDrawerTooltip.Request __state)
+        {
+            __state = null;
+            try { __state = ItemDrawerTooltip.Begin(__instance); }
+            catch { }
+        }
+
+        [HarmonyPriority(Priority.Last)]
+        private static void Postfix(GameItemElement __instance, RichText __result, ItemDrawerTooltip.Request __state)
+        {
+            try
+            {
+                ItemDrawerTooltip.Request drawer = __state != null && ReferenceEquals(__state.Text, __result) ? __state : null;
+                Overlay.Note(__instance, __result, drawer);
+            }
+            catch { }
+        }
+
+        private static void Finalizer(ItemDrawerTooltip.Request __state)
+        {
+            try { ItemDrawerTooltip.End(__state); }
             catch { }
         }
     }
 
-    [HarmonyPatch(typeof(GameItemElement), "GetTooltipAdvanced")]
-    internal static class GetTooltipAdvancedPatch
+    [HarmonyPatch]
+    internal static class DrawerTooltipTextPatch
+    {
+        private static IEnumerable<MethodBase> TargetMethods()
+        {
+            return GetItemTooltipPatch.TargetMethods();
+        }
+
+        // 记下游戏实际从 builder 构建的 RichText；另一个模组换掉整个对象时，保留它的 tooltip。
+        [HarmonyPriority(Priority.First)]
+        private static void Postfix(GameItemElement __instance, RichText __result, bool __runOriginal)
+        {
+            if (__runOriginal) ItemDrawerTooltip.NoteOriginal(__instance, __result);
+        }
+    }
+
+    [HarmonyPatch(typeof(ModSourceHelper), "CreateTooltip", new Type[] { typeof(RichTextBuilder), typeof(GameItem) })]
+    internal static class DrawerTooltipBuilderPatch
     {
         [HarmonyPriority(Priority.Last)]
-        private static void Postfix(GameItemElement __instance, RichText __result)
+        private static void Prefix(RichTextBuilder __0, GameItem __1)
         {
-            try { Overlay.Note(__instance, __result); }
-            catch { }
+            try { ItemDrawerTooltip.Arrange(__1, __0); }
+            catch (Exception e)
+            {
+                try { Fuse.Fail(Fuse.LayoutKey, e); }
+                catch { }
+            }
         }
     }
 
@@ -171,6 +233,7 @@ namespace SectionedTooltips
     {
         private static void Postfix(GameItemElement __instance, ref bool __result)
         {
+            if (!SectionedTooltipsMod.Active) return;
             try
             {
                 if (__result) Expand.Poll(__instance);

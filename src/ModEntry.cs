@@ -21,22 +21,23 @@ namespace SectionedTooltips
 
             ready = SliceAccess.Init();
             if (!ready) Error("RichTextBuilder internals not found; tooltips stay vanilla.");
-            // 向其他模组声明我们（没装它们也没关系，只是没人读）。
-            if (ready) Compat.Register();
         }
 
         private static bool ready;
+        private static bool active;
         private static bool helpersPatched;
+        internal static bool Active { get { return active && ready; } }
 
         /// 第一次构建 tooltip 时才 patch helper，不在 Init 里。patch 会让运行时初始化这些 helper 类，其中一些（WaterFeatureHelper）把本地化文本缓存在静态字段里：在 Init 时做，游戏还没应用玩家语言，会缓存成系统语言。
         internal static void EnsureHelpers()
         {
-            if (helpersPatched || !ready) return;
+            if (helpersPatched || !Active) return;
             helpersPatched = true;
             try
             {
                 Stopwatch sw = Stopwatch.StartNew();
-                int patched = Helpers.Apply(new Harmony(Id + ".helpers"));
+                // ModLoader 用此 ID 登记 PatchAll；共享所有者让它停用模组时也能卸下这些延迟注册的补丁。
+                int patched = Helpers.Apply(new Harmony("mod." + Id));
                 Log(string.Format("patched {0}/{1} tooltip helpers in {2} ms", patched, Helpers.Count, sw.ElapsedMilliseconds));
             }
             catch (Exception e)
@@ -47,10 +48,17 @@ namespace SectionedTooltips
 
         public void OnEnable()
         {
+            if (active) return;
+            active = true;
+            if (ready) Compat.Register();
         }
 
         public void OnDisable()
         {
+            active = false;
+            helpersPatched = false;
+            Settings.Version++;
+            Expand.ResetToggle();
             Compat.Unregister();
             // 之后加载器会立刻卸载我们的 patch，所以现在不隐藏的话，估价单不会消失，淡出的原版窗口也回不来。
             try { Overlay.Hide(); }

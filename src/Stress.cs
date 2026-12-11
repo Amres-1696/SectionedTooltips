@@ -585,7 +585,7 @@ namespace SectionedTooltips
             // 让下面照常重建（或复用）这件物品自己的单子。
             builtFor = null;
             builtItem = null;
-            waitingItem = null;
+            builtSourceItem = null;
         }
     }
 }

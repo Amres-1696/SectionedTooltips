@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using SectionedTooltips;
+using ItemDetailsFields = System.Collections.Generic.IReadOnlyDictionary<string, object>;
+using ItemDetailsRun = System.ValueTuple<string, string, RenderHandler.ColorPalette, float, int, RenderHandler.ColorPalette, string>;
 
 /// <summary>
 /// 无头自检：只编不引用游戏程序集的那几个文件（文本规则、文本单元、并块拆列），
@@ -36,6 +38,7 @@ internal static class HeadlessTests
         Templates();
         Captions();
         ItemDetailsShapes();
+        ItemDetailsPurification();
         PercentLists();
         TrailingPercents();
         NameNumbers();
@@ -348,6 +351,60 @@ internal static class HeadlessTests
         cond = FindBlock(Layout.Group(lines, zh), Sections.Condition);
         Check(cond != null && cond.Rows.Count == 1 && cond.Rows[0].FromLabel && cond.Rows[0].Plain == "[标签]",
             "只有标签耐久度行时保留");
+    }
+
+    private static void ItemDetailsPurification()
+    {
+        const string slot = "item_details.tooltip_sections.v1.read";
+        const string canonical = "预计今晚净化：25毫升（幽灵水 → 基础水）";
+        RichTextBuilder builder = new RichTextBuilder();
+        Check(ItemDetailsSections.ReadPurification(builder).Signature == 0, "没有物品详情时无预测");
+
+        ItemDetailsRun[] runs = {
+            new ItemDetailsRun("line", "滤水器：400/400", RenderHandler.ColorPalette.Cyan, 0, 0, 0, ""),
+            new ItemDetailsRun("line", canonical, RenderHandler.ColorPalette.Cyan, 0, 0, 0, "")
+        };
+        var metadata = new ValueTuple<int, string, object>[] {
+            new ValueTuple<int, string, object>(1, "purification", new ValueTuple<int, int, int>(25, 9650, 9880))
+        };
+        var fields = new Dictionary<string, object>();
+        fields.Add("rowData", metadata);
+        Func<RichTextBuilder, Action<string, IReadOnlyList<ItemDetailsRun>, ItemDetailsFields>, bool> send =
+            delegate(RichTextBuilder readBuilder, Action<string, IReadOnlyList<ItemDetailsRun>, ItemDetailsFields> receive)
+            {
+                if (!ReferenceEquals(readBuilder, builder)) return false;
+                receive("machine-interior", runs, fields);
+                return true;
+            };
+        AppDomain.CurrentDomain.SetData(slot, send);
+        try
+        {
+            var forecast = ItemDetailsSections.ReadPurification(builder);
+            var lines = new List<Line> { MakeLine(Sections.Mods, runs[0].Item2), MakeLine(Sections.Mods, canonical) };
+            ItemDetailsSections.Apply(lines, builder, forecast);
+            Check(lines[1].Key == Sections.Machine && lines[1].Plain == canonical + " (96.50% → 98.80%)",
+                "机器节保留水质档位、净化量及物品详情给出的前后百分比");
+            Check(TextUnits.Plain(lines[1].Segs) == lines[1].Plain && lines[0].Plain == runs[0].Item2,
+                "百分比进入真正显示的片段，同行标记没有影响其他机器信息");
+
+            metadata[0].Item3 = new ValueTuple<int, int, int>(25, 9649, 9880);
+            Check(ItemDetailsSections.ReadPurification(builder).Signature != forecast.Signature,
+                "规范文本不变而实际纯度改变时，布局缓存签名也改变");
+            Check(ItemDetailsSections.ReadPurification(new RichTextBuilder()).Signature == 0,
+                "预测不串到没有区块的其他物品");
+
+            var missing = new List<Line> { MakeLine(Sections.Mods, runs[0].Item2) };
+            ItemDetailsSections.Apply(missing, builder, forecast);
+            Check(missing.Count == 1 && missing[0].Plain == runs[0].Item2,
+                "原始预测行不存在时不主动添加预测");
+
+            metadata[0].Item3 = new ValueTuple<int, int, int>(25, 9650, 10001);
+            Check(ItemDetailsSections.ReadPurification(builder).Signature == 0, "不展示超出范围的纯度");
+            runs[1].Item2 += " (96.50% → 98.80%)";
+            metadata[0].Item3 = new ValueTuple<int, int, int>(25, 9650, 9880);
+            Check(ItemDetailsSections.ReadPurification(builder).Signature == 0, "上游已提供百分比时不重复补充");
+        }
+        finally { AppDomain.CurrentDomain.SetData(slot, null); }
     }
 
     private static Line MakeLine(string key, string text)

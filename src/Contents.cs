@@ -71,6 +71,7 @@ namespace SectionedTooltips
             public List<GameItem> Items;
             public bool Power;
             public bool Gauged;
+            public bool[] HiddenItems;
         }
 
         /// 物品的各个隔间和里面的物品，按游戏自己的窗口布局：机器一个面板一个隔间，其他容器整体算一个。
@@ -215,6 +216,8 @@ namespace SectionedTooltips
         private struct SigEntry
         {
             public GameItem Item;
+            public PixelWindow Window;
+            public List<Part> Parts;
             public int Sig;
             public float At;
         }
@@ -225,15 +228,20 @@ namespace SectionedTooltips
         /// 同一个物品的指纹缓存多久（秒）。
         private const float SignatureEvery = 0.35f;
 
-        /// 内容物指纹（哪些物品、各多少个），没有内容物时为 0。每帧都会问，但整仓遍历太贵，所以用 8 槽 LRU 按 0.35 秒缓存。
+        /// 没有可见内容物时返回 0。储物结构按 0.35 秒更新；锁定状态每次重新确认。
         internal static int Signature(GameItem item)
         {
             if (item == null) return 0;
-            // 非容器或已上锁容器直接返回 0，不占容器 LRU 槽位。
+            PixelWindow window;
             try
             {
-                PixelWindow window = item.contentWindow;
-                if (window == null || window.isLocked) return 0;
+                window = item.contentWindow;
+                if (window == null) return 0;
+                if (window.isLocked || LockHelper.IsCurrentlyLocked(item))
+                {
+                    InvalidateSignature(item);
+                    return 0;
+                }
             }
             catch { return 0; }
 
@@ -243,7 +251,8 @@ namespace SectionedTooltips
             {
                 if (!ReferenceEquals(sigCache[i].Item, item)) continue;
                 found = i;
-                if (now - sigCache[i].At < SignatureEvery)
+                if (ReferenceEquals(sigCache[i].Window, window) && now - sigCache[i].At < SignatureEvery
+                    && SameVisibility(sigCache[i].Parts))
                 {
                     int cached = sigCache[i].Sig;
                     PromoteSig(i);
@@ -252,21 +261,20 @@ namespace SectionedTooltips
                 break;
             }
             long t0 = Stats.On ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
-            int sig = SignatureNow(item);
+            List<Part> parts = Compartments(item, false);
+            int sig = SignatureNow(item, parts);
             if (t0 != 0L) Stats.Fingerprint((System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+            SigEntry entry = new SigEntry { Item = item, Window = window, Parts = parts, Sig = sig, At = now };
             if (found >= 0)
             {
-                sigCache[found].Sig = sig;
-                sigCache[found].At = now;
+                sigCache[found] = entry;
                 PromoteSig(found);
             }
             else
             {
                 int slot = sigCount < SigCacheSize ? sigCount++ : SigCacheSize - 1;
                 for (int i = slot; i > 0; i--) sigCache[i] = sigCache[i - 1];
-                sigCache[0].Item = item;
-                sigCache[0].Sig = sig;
-                sigCache[0].At = now;
+                sigCache[0] = entry;
             }
             return sig;
         }
@@ -292,29 +300,48 @@ namespace SectionedTooltips
             }
         }
 
-        private static int SignatureNow(GameItem item)
+        private static bool SameVisibility(List<Part> parts)
         {
-            List<Part> parts = Compartments(item, false);
+            if (parts == null) return true;
+            for (int p = 0; p < parts.Count; p++)
+            {
+                Part part = parts[p];
+                for (int i = 0; i < part.Items.Count; i++)
+                    if (Hidden(part.Items[i]) != (part.HiddenItems != null && part.HiddenItems[i])) return false;
+            }
+            return true;
+        }
+
+        private static int SignatureNow(GameItem item, List<Part> parts)
+        {
             if (parts == null) return 0;
             int page, pages;
             PageOf(item, out page, out pages);
             unchecked
             {
                 // 换页时就算两页装的一样，页码也要跟着变。
-                int h = 17 + page * 7919;
+                int h = (17 + page * 7919) * 31 + pages;
+                int visible = 0;
                 for (int p = 0; p < parts.Count; p++)
                 {
-                    List<GameItem> items = parts[p].Items;
-                    bool gauged = parts[p].Gauged;
-                    h = h * 31 + items.Count;
-                    for (int i = 0; i < items.Count; i++)
+                    Part part = parts[p];
+                    h = h * 31 + (part.Power ? 2 : part.Gauged ? 1 : 0);
+                    for (int i = 0; i < part.Items.Count; i++)
                     {
-                        h = (h * 31 + items[i].GetHashCode()) * 31 + Units(items[i]);
+                        GameItem child = part.Items[i];
+                        if (Hidden(child))
+                        {
+                            if (part.HiddenItems == null) part.HiddenItems = new bool[part.Items.Count];
+                            part.HiddenItems[i] = true;
+                            continue;
+                        }
+                        visible++;
+                        h = (h * 31 + child.GetHashCode()) * 31 + Units(child);
                         // 电池在放电、瓶子在灌水只改变量条，不改变文本。
-                        if (gauged) h = h * 31 + Level(items[i]);
+                        if (part.Gauged) h = h * 31 + Level(child);
                     }
                 }
-                return h;
+                return visible == 0 ? 0 : h == 0 ? 1 : h;
             }
         }
 
@@ -477,7 +504,7 @@ namespace SectionedTooltips
             int n = 0;
             for (int i = 0; i < items.Count; i++)
             {
-                try { if (items[i] != null && items[i].IsTag(tag)) n++; }
+                try { if (!Hidden(items[i]) && items[i].IsTag(tag)) n++; }
                 catch { }
             }
             return n;

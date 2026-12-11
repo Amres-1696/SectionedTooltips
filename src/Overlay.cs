@@ -20,6 +20,7 @@ namespace SectionedTooltips
         internal static Vector2? Cursor;
         private static LayoutResult pendingResult;
         private static GameItemElement pendingItem;
+        private static GameItemElement pendingSubject;
         private static int pendingFrame = -10;
 
         private static RectTransform root;
@@ -63,15 +64,17 @@ namespace SectionedTooltips
 
         private static MethodInfo tooltipFunc;
 
-        internal static void Note(GameItemElement item, RichText text)
+        internal static void Note(GameItemElement item, RichText text, ItemDrawerTooltip.Request drawer)
         {
             // 嵌套构建（如容器内部物品）不覆盖外层正在显示的 tooltip 状态。
             if (Capture.Depth > 0) return;
-            if (text != null && item != null && ReferenceEquals(Layout.LastItem, item) && Layout.LastResult != null && !Replaced(item))
+            if (text != null && item != null && (drawer != null ||
+                (ReferenceEquals(Layout.LastItem, item) && Layout.LastResult != null && !Replaced(item))))
             {
                 pendingText = text;
-                pendingResult = Layout.LastResult;
+                pendingResult = drawer != null ? drawer.Result : Layout.LastResult;
                 pendingItem = item;
+                pendingSubject = drawer != null ? drawer.Subject : item;
                 pendingFrame = Time.frameCount;
                 if (!Settings.IsTicket && Settings.On(Settings.Enabled) && !Fuse.IsOpen(Fuse.LayoutKey)) EvenLines(text);
             }
@@ -88,6 +91,7 @@ namespace SectionedTooltips
                 pendingText = null;
                 pendingResult = null;
                 pendingItem = null;
+                pendingSubject = null;
                 pendingFrame = -10;
             }
         }
@@ -318,7 +322,7 @@ namespace SectionedTooltips
         {
             try
             {
-                if (handler == null || text == null || !Settings.On(Settings.Enabled))
+                if (handler == null || text == null || !SectionedTooltipsMod.Active || !Settings.On(Settings.Enabled))
                 {
                     Hide();
                     return;
@@ -335,7 +339,14 @@ namespace SectionedTooltips
                     return;
                 }
                 LayoutResult r = pendingResult;
-                GameItemElement item = pendingItem;
+                GameItemElement item = pendingSubject;
+                // 其他模组可以复用旧 RichText，跳过这帧的排版。再次核对内容物后才显示旧面板。
+                if (r != null && r.Contents != null && (Layout.LastResult != r || Layout.LastFrame != Time.frameCount)
+                    && (!Settings.On(Settings.ContentsPanel) || ContentsInfo.Signature(item) != r.ContentsSignature))
+                {
+                    Hide();
+                    return;
+                }
                 PixelWindow win = handler.GetTooltipWindow();
                 TMP_Text tmp = r != null && win != null ? TooltipText(handler) : null;
                 if (tmp == null || tmp.rectTransform == null)
@@ -347,7 +358,7 @@ namespace SectionedTooltips
                 {
                     HideInline();
                     Panels.Hide();
-                    Ticket.Show(win, tmp, r, item);
+                    Ticket.Show(win, tmp, r, item, pendingItem);
                     return;
                 }
                 Ticket.Hide();
@@ -380,6 +391,7 @@ namespace SectionedTooltips
             pendingText = null;
             pendingResult = null;
             pendingItem = null;
+            pendingSubject = null;
             pendingFrame = -10;
             try { HideInline(); } catch { }
             try { Panels.Hide(); } catch { }

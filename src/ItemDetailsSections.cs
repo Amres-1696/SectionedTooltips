@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text;
 
 namespace SectionedTooltips
@@ -22,8 +23,61 @@ namespace SectionedTooltips
     {
         private const string WatchSlot = "item_details.tooltip_sections.v1.watch";
         private const string ReadSlot = "item_details.tooltip_sections.v1.read";
+        private const string MachineInterior = "machine-interior";
+        private const int FullPurity = 10000; // Item Details 的纯度单位是万分比。
 
         private static readonly Action watch = delegate { };
+        private static readonly Action<string, Runs, Fields> readPurification = CollectPurification;
+        [ThreadStatic] private static PurificationForecast currentPurification;
+
+        internal struct PurificationForecast
+        {
+            internal string Canonical;
+            internal int Before, After;
+
+            // 即使规范文本的净化量和水质档位没变，百分比变了也要重新排版。
+            internal int Signature
+            {
+                get { return Canonical == null ? 0 : 1 + Before * (FullPurity + 1) + After; }
+            }
+        }
+
+        /// 只读缓存依赖的数据。完整的分节与文本匹配留到缓存未命中时处理。
+        internal static PurificationForecast ReadPurification(RichTextBuilder builder)
+        {
+            ReadDelegate read = AppDomain.CurrentDomain.GetData(ReadSlot) as ReadDelegate;
+            if (read == null || builder == null) return default(PurificationForecast);
+            PurificationForecast saved = currentPurification;
+            currentPurification = default(PurificationForecast);
+            try { return read(builder, readPurification) ? currentPurification : default(PurificationForecast); }
+            finally { currentPurification = saved; }
+        }
+
+        private static void CollectPurification(string id, Runs runs, Fields fields)
+        {
+            if (id != MachineInterior || runs == null || fields == null || currentPurification.Canonical != null) return;
+            object value;
+            if (!fields.TryGetValue("rowData", out value)) return;
+            RowDataList rows = value as RowDataList;
+            if (rows == null) return;
+            for (int i = 0; i < rows.Count; i++)
+            {
+                var row = rows[i];
+                if (row.Item2 != "purification" || row.Item1 < 0 || row.Item1 >= runs.Count
+                    || !(row.Item3 is ValueTuple<int, int, int>)) continue;
+                var run = runs[row.Item1]; // ItemDetails.LineOutput 为这里的每行写入且仅写入一个 run。
+                var forecast = (ValueTuple<int, int, int>)row.Item3;
+                if (run.Item1 != "line" || string.IsNullOrEmpty(run.Item2) || run.Item2.IndexOf('%') >= 0
+                    || forecast.Item2 < 0 || forecast.Item2 > FullPurity || forecast.Item3 < 0 || forecast.Item3 > FullPurity) continue;
+                currentPurification = new PurificationForecast
+                {
+                    Canonical = run.Item2,
+                    Before = forecast.Item2,
+                    After = forecast.Item3
+                };
+                return;
+            }
+        }
 
         internal static void Register()
         {
@@ -244,7 +298,7 @@ namespace SectionedTooltips
         }
 
         /// 用 Item Details 的区块把它的行改判到我们的小节（没装它、没读到区块时什么都不做）。
-        internal static void Apply(List<Line> lines, RichTextBuilder builder)
+        internal static void Apply(List<Line> lines, RichTextBuilder builder, PurificationForecast forecast)
         {
             if (lines == null || lines.Count == 0 || builder == null) return;
             Result data = Read(builder);
@@ -267,6 +321,40 @@ namespace SectionedTooltips
             }
             // 成分表不在区块的 runs 里，但 rows 字段给了每行的名称/用量/百分比，按它认。
             if (data.Components.Count > 0) RekeyComponents(lines, data.Components);
+            AddPurification(lines, forecast);
+        }
+
+        /// 用 Item Details 已给出的净化预测补足规范文本。原始行不存在时不另造一行。
+        private static void AddPurification(List<Line> lines, PurificationForecast forecast)
+        {
+            if (forecast.Canonical == null) return;
+            string canonical = TextUnits.Plain(forecast.Canonical).Trim();
+            Line target = null;
+            for (int i = 0; i < lines.Count; i++)
+            {
+                Line line = lines[i];
+                if (line == null || line.Key != Sections.Machine || line.Plain != canonical || line.Segs.Count == 0) continue;
+                if (target != null) return; // 同一文本另有来处，不能确定该补在哪一行。
+                target = line;
+            }
+            if (target == null) return;
+            CultureInfo culture = PurityCulture();
+            string suffix = string.Format(culture, " ({0:0.00}% → {1:0.00}%)",
+                forecast.Before / 100.0, forecast.After / 100.0);
+            target.Segs.Add(target.Segs[target.Segs.Count - 1].With(suffix));
+            target.Plain += suffix;
+        }
+
+        private static CultureInfo PurityCulture()
+        {
+            try
+            {
+                string code = LocHelper.GetCurrentLocaleCode();
+                if (code == "ptbr") code = "pt-BR";
+                if (!string.IsNullOrEmpty(code)) return CultureInfo.GetCultureInfo(code);
+            }
+            catch (CultureNotFoundException) { }
+            return CultureInfo.InvariantCulture;
         }
 
         /// 用区块给出的成分行（“水 9.1L 91.04%”）把对应的文本行归到液体。
@@ -321,7 +409,7 @@ namespace SectionedTooltips
                     return Sections.Liquid;
                 case "seed":
                     return Sections.Plant;
-                case "machine-interior":
+                case MachineInterior:
                 case "machine-speed":
                 case "machine-power":
                 case "machine-effect":
