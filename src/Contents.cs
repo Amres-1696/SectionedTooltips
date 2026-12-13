@@ -71,11 +71,12 @@ namespace SectionedTooltips
             public List<GameItem> Items;
             public bool Power;
             public bool Gauged;
+            public bool LiquidGauges, BatteryGauges;
             public bool[] HiddenItems;
         }
 
         /// 物品的各个隔间和里面的物品，按游戏自己的窗口布局：机器一个面板一个隔间，其他容器整体算一个。
-        private static List<Part> Compartments(GameItem item, bool withLabels)
+        private static List<Part> Compartments(GameItem item)
         {
             if (item == null) return null;
             try
@@ -115,7 +116,7 @@ namespace SectionedTooltips
                         if (machine)
                         {
                             if (list == null) list = new List<Part>();
-                            list.Add(new Part { Label = withLabels ? LabelOf(panel) : "", Items = items, Power = power, Gauged = true });
+                            list.Add(new Part { Label = LabelOf(panel), Items = items, Power = power, Gauged = true });
                         }
                         else
                         {
@@ -261,7 +262,7 @@ namespace SectionedTooltips
                 break;
             }
             long t0 = Stats.On ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
-            List<Part> parts = Compartments(item, false);
+            List<Part> parts = Compartments(item);
             int sig = SignatureNow(item, parts);
             if (t0 != 0L) Stats.Fingerprint((System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
             SigEntry entry = new SigEntry { Item = item, Window = window, Parts = parts, Sig = sig, At = now };
@@ -325,6 +326,8 @@ namespace SectionedTooltips
                 for (int p = 0; p < parts.Count; p++)
                 {
                     Part part = parts[p];
+                    PrepareGauges(part);
+                    h = h * 31 + part.Label.GetHashCode();
                     h = h * 31 + (part.Power ? 2 : part.Gauged ? 1 : 0);
                     for (int i = 0; i < part.Items.Count; i++)
                     {
@@ -337,23 +340,42 @@ namespace SectionedTooltips
                         }
                         visible++;
                         h = (h * 31 + child.GetHashCode()) * 31 + Units(child);
-                        // 电池在放电、瓶子在灌水只改变量条，不改变文本。
-                        if (part.Gauged) h = h * 31 + Level(child);
+                        string name, raw, id;
+                        Names(child, out name, out raw, out id);
+                        h = ((h * 31 + name.GetHashCode()) * 31 + raw.GetHashCode()) * 31 + id.GetHashCode();
+                        // 仅重采样时读取实际量条，含上限、可见水质和最终颜色。
+                        Gauge gauge = GaugeFor(part, child);
+                        h = h * 31 + (gauge == null ? 0 : gauge.Power ? 1 : 2);
+                        if (gauge == null) continue;
+                        h = (h * 31 + gauge.Amount.GetHashCode()) * 31 + gauge.Ratio.GetHashCode();
+                        h = h * 31 + gauge.Note.GetHashCode();
+                        h = (h * 31 + gauge.Fill.r.GetHashCode()) * 31 + gauge.Fill.g.GetHashCode();
+                        h = h * 31 + gauge.Fill.b.GetHashCode();
                     }
                 }
                 return visible == 0 ? 0 : h == 0 ? 1 : h;
             }
         }
 
-        private static int Level(GameItem child)
+        private static void Names(GameItem child, out string name, out string raw, out string id)
         {
-            try
-            {
-                if (child.IsTag(PowerTag)) return child.GetTagReadonly(EnergyTag).GetInt();
-                if (child.IsTag(WaterHelper.LIQUID_CONTAINER_TAG)) return WaterHelper.GetCurrentCapacityUL(child);
-            }
+            name = raw = id = "";
+            try { name = child.GetDisplayName(false) ?? ""; raw = child.name ?? ""; id = child.identifier ?? ""; }
             catch { }
-            return 0;
+        }
+
+        private static void PrepareGauges(Part part)
+        {
+            part.LiquidGauges = part.Gauged && Liquids(part.Items) <= MaxLiquidGauges;
+            part.BatteryGauges = part.Gauged && Batteries(part.Items) <= MaxBatteryGauges;
+        }
+
+        private static Gauge GaugeFor(Part part, GameItem child)
+        {
+            Gauge gauge = part.Power ? PowerGauge(child) : null;
+            if (gauge == null && part.LiquidGauges) gauge = LiquidGauge(child);
+            if (gauge == null && part.BatteryGauges) gauge = PowerGauge(child);
+            return gauge;
         }
 
         internal static ContentsInfo Collect(GameItem item)
@@ -432,7 +454,7 @@ namespace SectionedTooltips
 
         private static ContentsInfo CollectNow(GameItem item)
         {
-            List<Part> parts = Compartments(item, true);
+            List<Part> parts = Compartments(item);
             if (parts == null) return null;
             ContentsInfo r = new ContentsInfo();
             int page, pages;
@@ -448,21 +470,16 @@ namespace SectionedTooltips
                 g.Label = parts[p].Label;
                 Dictionary<string, ContentEntry> byKind = new Dictionary<string, ContentEntry>();
                 List<GameItem> items = parts[p].Items;
-                bool liquidGauges = parts[p].Gauged && Liquids(items) <= MaxLiquidGauges;
-                // 比如充电器里的电池：机器任何面板里只要有，而且数量不多。
-                bool batteryGauges = parts[p].Gauged && Batteries(items) <= MaxBatteryGauges;
+                PrepareGauges(parts[p]);
                 for (int i = 0; i < items.Count; i++)
                 {
                     GameItem child = items[i];
                     if (Hidden(child)) continue;
-                    string name = "", raw = "", id = "";
-                    try { name = child.GetDisplayName(false) ?? ""; raw = child.name ?? ""; id = child.identifier ?? ""; }
-                    catch { }
+                    string name, raw, id;
+                    Names(child, out name, out raw, out id);
                     string kind = id + "|" + name;
                     int units = Units(child);
-                    Gauge gauge = parts[p].Power ? PowerGauge(child) : null;
-                    if (gauge == null && liquidGauges) gauge = LiquidGauge(child);
-                    if (gauge == null && batteryGauges) gauge = PowerGauge(child);
+                    Gauge gauge = GaugeFor(parts[p], child);
                     if (gauge != null)
                     {
                         gauge.Item = child;
@@ -536,11 +553,12 @@ namespace SectionedTooltips
             try
             {
                 if (!child.IsTag(WaterHelper.LIQUID_CONTAINER_TAG)) return null;
-                int now = WaterHelper.GetCurrentCapacityML(child), max = WaterHelper.GetTotalCapacityML(child);
+                // 两个原始值都是微升，ML 接口会截掉不足 1 ml 的余量。
+                int now = WaterHelper.GetCurrentCapacityUL(child), max = WaterHelper.GetTotalCapacity(child);
                 if (max <= 0) return null;
                 Gauge g = new Gauge();
                 g.Ratio = Mathf.Clamp01((float)now / max);
-                bool liters = max >= 1000;
+                bool liters = max >= 1000000;
                 g.Amount = Volume(now, liters) + " / " + Volume(max, liters) + (liters ? " L" : " ml");
                 // 游戏显示的水质：测过或贴过标签才有等级，之前为空。
                 string grade = now > 0 ? WaterFeatureHelper.GetCurrentWaterDisplay(child) : "";
@@ -551,9 +569,9 @@ namespace SectionedTooltips
             catch { return null; }
         }
 
-        private static string Volume(int ml, bool liters)
+        private static string Volume(int ul, bool liters)
         {
-            return liters ? (ml / 1000f).ToString("0.##", CultureInfo.InvariantCulture) : ml.ToString(CultureInfo.InvariantCulture);
+            return (ul / (liters ? 1000000m : 1000m)).ToString("0.######", CultureInfo.InvariantCulture);
         }
 
         private static Color LiquidColor(GameItem child)
