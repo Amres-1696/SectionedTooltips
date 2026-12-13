@@ -36,24 +36,45 @@ namespace SectionedTooltips
 
         private static void StartProbe()
         {
-            probe = Settings.Debug != null && Settings.Debug.Value ? System.Diagnostics.Stopwatch.StartNew() : null;
-            if (probe == null) return;
+            probe = null;
+            if (!Stats.On) return;
+            // 在 UI 自己的回调之后测量重建时间。
+            if (!canvasHooked) canvasHooked = Stats.TryHook(CanvasBegin, CanvasDone);
+            probe = System.Diagnostics.Stopwatch.StartNew();
+            probeFrame = Time.frameCount;
+            ResetSteps();
+        }
+
+        private static void ResetSteps()
+        {
             steps.Length = 0;
             stepMark = textTicks = newTextTicks = wrapTicks = measureTicks = 0L;
             texts = newTexts = wrapped = measures = 0;
-            probeFrame = Time.frameCount;
-            if (canvasHooked) return;
-            // 比 UI 自己的处理注册得晚，所以 canvas 重建完之后才轮到我们。
-            canvasHooked = true;
-            Canvas.preWillRenderCanvases += () => canvasStart = System.Diagnostics.Stopwatch.GetTimestamp();
-            Canvas.willRenderCanvases += CanvasDone;
+        }
+
+        internal static void StopProbe()
+        {
+            if (canvasHooked) Stats.Unhook(CanvasBegin, CanvasDone);
+            canvasHooked = false;
+            canvasStart = 0;
+            probeFrame = -10;
+            probe = null;
+            ResetSteps();
+        }
+
+        private static void CanvasBegin()
+        {
+            if (canvasHooked && Stats.On) canvasStart = System.Diagnostics.Stopwatch.GetTimestamp();
         }
 
         private static void CanvasDone()
         {
+            if (!canvasHooked || !Stats.On || canvasStart == 0) return;
+            long start = canvasStart;
+            canvasStart = 0;
             int f = Time.frameCount;
             if (f == probeFrame)
-                SectionedTooltipsMod.Log(string.Format("  canvas rebuild after it {0:F1} ms, frame {1}", Ms(System.Diagnostics.Stopwatch.GetTimestamp() - canvasStart), f));
+                SectionedTooltipsMod.Log(string.Format("  canvas rebuild after it {0:F1} ms, frame {1}", Ms(System.Diagnostics.Stopwatch.GetTimestamp() - start), f));
             else if (f == probeFrame + 1)
                 SectionedTooltipsMod.Log(string.Format("  frame {0} took {1:F1} ms in all", probeFrame, Time.unscaledDeltaTime * 1000f));
         }

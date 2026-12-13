@@ -75,6 +75,7 @@ namespace SectionedTooltips
 
             int[] ordOf;
             string[] keyOf = AssignKeys(segs.Count, marks, out ordOf);
+            Relocalize.Apply(segs, keyOf);
             List<Line> lines = SplitLines(segs, keyOf, ordOf);
             Dev.LinesSplit(lines);
             // 其他模组写的行先修成我们认识的样子（归到对应小节、换成我们画的条），再做下面的筛选。

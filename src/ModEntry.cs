@@ -17,6 +17,7 @@ namespace SectionedTooltips
             if (manifest != null && !string.IsNullOrEmpty(manifest.ID)) Id = manifest.ID;
             log = new ModLog(manifest);
 
+            StopDiagnostics();
             Settings.Define(ModConfig.For(Id));
 
             ready = SliceAccess.Init();
@@ -53,9 +54,18 @@ namespace SectionedTooltips
             if (ready) Compat.Register();
         }
 
+        internal static void StopDiagnostics()
+        {
+            Stats.Stop();
+            Ticket.StopProbe();
+            TooltipBasicPatch.BasicTimer.Reset();
+            TooltipBasicPatch.BasicMs = 0;
+        }
+
         public void OnDisable()
         {
             active = false;
+            StopDiagnostics();
             helpersPatched = false;
             Settings.Version++;
             Expand.ResetToggle();
@@ -178,6 +188,8 @@ namespace SectionedTooltips
 
             // 按设置窗口里的顺序定义：常规、估价单外观、显示内容、收起与展开、分类标签、经典风格、诊断。
             // 存档只按键名存，挪分组不影响已经保存的值。
+            if (Enabled != null) Enabled.OnChanged -= DiagnosticSettingChanged;
+            if (Debug != null) Debug.OnChanged -= DiagnosticSettingChanged;
             Enabled = cfg.Define("Enabled", true, general, Text("cfg_enabled"), Text("cfg_enabled_tip"), false);
             Style = cfg.DefineEnum("Style", TooltipStyle.Ticket, general, Text("cfg_style"), Text("cfg_style_tip"), false);
             // 估价单本身的大小和样子。
@@ -257,12 +269,18 @@ namespace SectionedTooltips
             CollapsePriceFactors.OnChanged += delegate { Version++; };
             for (int i = 0; i < TagColors.Length; i++) TagColors[i].OnChanged += delegate { Version++; };
 
-            Enabled.OnChanged += delegate { Version++; };
+            Enabled.OnChanged += DiagnosticSettingChanged;
             Style.OnChanged += delegate { Version++; };
             MaxWidth.OnChanged += delegate { Version++; };
             Tree.OnChanged += delegate { Version++; };
             // 调试输出是排版时写的，所以改这个要让缓存的排版重做一遍。
-            Debug.OnChanged += delegate { Version++; };
+            Debug.OnChanged += DiagnosticSettingChanged;
+        }
+
+        private static void DiagnosticSettingChanged(bool value)
+        {
+            Version++;
+            if (!value) SectionedTooltipsMod.StopDiagnostics();
         }
 
         /// 滑块上的数字。游戏的滑块不显示数值，由 SettingsPanel 写在右边。1.3.4-1.3.7 用列表选出的值存的是同样的数字、同样的键，所以能沿用。

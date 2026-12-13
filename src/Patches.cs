@@ -18,8 +18,6 @@ namespace SectionedTooltips
     [HarmonyPatch(typeof(GameItemElement), "GetTooltipBasic")]
     internal static class TooltipBasicPatch
     {
-        private static GameItemElement checkedItem;
-
         /// 调试用：从我们的 prefix（最先）到 finalizer（所有 postfix 之后），即游戏和其他模组的耗时。
         internal static readonly System.Diagnostics.Stopwatch BasicTimer = new System.Diagnostics.Stopwatch();
         internal static double BasicMs;
@@ -31,18 +29,14 @@ namespace SectionedTooltips
             if (!SectionedTooltipsMod.Active) return;
             try
             {
-                if (Capture.Depth == 0 && Settings.Debug != null && Settings.Debug.Value)
+                if (Capture.Depth == 0 && Stats.On)
                 {
                     BasicTimer.Reset();
                     BasicTimer.Start();
                 }
                 SectionedTooltipsMod.EnsureHelpers();
-                // 在 helper 运行前修好语言，这样模组 helper 写出的就是对的；每个新物品只做一次。
-                if (!ReferenceEquals(__instance, checkedItem))
-                {
-                    checkedItem = __instance;
+                if (Capture.Depth == 0 && Settings.On(Settings.Enabled) && !Fuse.IsOpen(Fuse.LayoutKey))
                     Relocalize.Check();
-                }
             }
             catch { }
             try
