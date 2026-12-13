@@ -20,11 +20,12 @@ namespace SectionedTooltips
             public Color32[] Pixels;
         }
 
-        /// 已经画到 RenderTexture 上、还没读回来的图标。
+        /// 已分配临时 RenderTexture 的图标。Blit 失败也留到批末统一释放。
         private sealed class Pending
         {
             public Sprite Sprite;
             public RenderTexture Rt;
+            public bool BlitSucceeded;
             public int W, H;
         }
 
@@ -90,10 +91,12 @@ namespace SectionedTooltips
 
         /// <summary>
         /// 先把这些图标一起读出来：每个图标读回像素都要等显卡画完，一格格读就是等很多次；
-        /// 先全部画到 RenderTexture 上再一起读，只等第一次。内容物网格在画图标之前调用。
+        /// 先全部画到 RenderTexture 上再逐张读回。内容物网格在画图标之前调用。
         /// </summary>
         internal static void Prepare(IList<Sprite> sprites)
         {
+            RenderTexture previous = RenderTexture.active;
+            Dictionary<long, Texture2D> reads = null;
             try
             {
                 for (int i = 0; i < sprites.Count; i++)
@@ -104,14 +107,20 @@ namespace SectionedTooltips
                     try { Begin(s); }
                     catch (Exception e) { SectionedTooltipsMod.Log("读图标 " + s.name + " 失败，照原图画：" + e.Message); }
                 }
+                if (pending.Count > 1) reads = new Dictionary<long, Texture2D>();
                 for (int i = 0; i < pending.Count; i++)
                 {
-                    try { Finish(pending[i]); }
+                    if (!pending[i].BlitSucceeded) continue;
+                    try { Finish(pending[i], reads); }
                     catch (Exception e) { SectionedTooltipsMod.Log("读图标 " + pending[i].Sprite.name + " 失败，照原图画：" + e.Message); }
                 }
             }
             finally
             {
+                RenderTexture.active = previous;
+                if (reads != null)
+                    foreach (Texture2D read in reads.Values)
+                        if (read != null) Object.Destroy(read);
                 for (int i = 0; i < pending.Count; i++) RenderTexture.ReleaseTemporary(pending[i].Rt);
                 pending.Clear();
             }
@@ -158,9 +167,10 @@ namespace SectionedTooltips
             p.Rt = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Default);
             pending.Add(p);
             Graphics.Blit(src, p.Rt, new Vector2((float)w / src.width, (float)h / src.height), new Vector2((float)x0 / src.width, (float)y0 / src.height));
+            p.BlitSucceeded = true;
         }
 
-        private static void Finish(Pending p)
+        private static void Finish(Pending p, Dictionary<long, Texture2D> reads)
         {
             int w = p.W, h = p.H;
             RenderTexture prev = RenderTexture.active;
@@ -169,9 +179,18 @@ namespace SectionedTooltips
             try
             {
                 RenderTexture.active = p.Rt;
-                tmp = new Texture2D(w, h, TextureFormat.RGBA32, false);
+                // 全批固定 RGBA32、无 mip、默认颜色空间，只有宽高不同。
+                long key = ((long)w << 32) | (uint)h;
+                if (reads != null && reads.TryGetValue(key, out tmp)) reads.Remove(key);
+                if (tmp == null) tmp = new Texture2D(w, h, TextureFormat.RGBA32, false);
                 tmp.ReadPixels(new Rect(0f, 0f, w, h), 0, 0);
                 all = tmp.GetPixels32();
+                // 完整取到独立像素后才归还，失败时由本次 finally 销毁。
+                if (reads != null && all != null && all.Length == w * h)
+                {
+                    reads.Add(key, tmp);
+                    tmp = null;
+                }
             }
             finally
             {
