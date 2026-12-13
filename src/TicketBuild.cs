@@ -14,6 +14,70 @@ namespace SectionedTooltips
     {
         private static readonly Color Shadow = new Color(0f, 0f, 0f, 0.4f);
 
+        // Scratch 会在重试时原地重设。只在本次 BuildFlow 的栈上保存首轮参数和尺寸表。
+        private struct RetrySizes
+        {
+            public Dictionary<float, Dictionary<string, Vector2>> Values;
+            private TextMeshProUGUI text;
+            private TMP_FontAsset font;
+            private Material material;
+            private TMP_SpriteAsset sprite;
+            private TMP_StyleSheet styles;
+            private FontStyles style;
+            private FontWeight weight;
+            private float character, word, line, paragraph, baseSize, lift, px;
+            private bool kerning, padding, rtl, parse, ortho;
+            private Vector2 rect;
+            private int frame, revision;
+
+            public void Capture(Ctx c)
+            {
+                TextMeshProUGUI t = text = c.Scratch;
+                font = t.font;
+                material = t.fontSharedMaterial;
+                sprite = t.spriteAsset;
+                styles = t.styleSheet;
+                style = t.fontStyle;
+                weight = t.fontWeight;
+                character = t.characterSpacing;
+                word = t.wordSpacing;
+                line = t.lineSpacing;
+                paragraph = t.paragraphSpacing;
+                kerning = t.enableKerning;
+                padding = t.extraPadding;
+                rtl = t.isRightToLeftText;
+                parse = t.parseCtrlCharacters;
+                ortho = t.isOrthographic;
+                rect = t.rectTransform.sizeDelta;
+                baseSize = c.F;
+                lift = c.Lift;
+                px = c.Px;
+                frame = Time.frameCount;
+                revision = scratchRevision;
+                if (t.fontSize != baseSize || !FixedLayout(t)) text = null;
+            }
+
+            // 只接受 Ui.NewText 的固定不换行路径。逐段字号由 Size 的键比较。
+            private static bool FixedLayout(TextMeshProUGUI t)
+            {
+                return t.richText && !t.enableWordWrapping && !t.enableAutoSizing && !t.autoSizeTextContainer
+                    && t.textPreprocessor == null && t.overflowMode == TextOverflowModes.Overflow
+                    && t.alignment == TextAlignmentOptions.TopLeft && t.margin.Equals(Vector4.zero);
+            }
+
+            public bool Matches(Ctx c)
+            {
+                TextMeshProUGUI t = c.Scratch;
+                return text != null && text == t && revision == scratchRevision && frame == Time.frameCount
+                    && font != null && font == t.font && material != null && material == t.fontSharedMaterial
+                    && sprite == t.spriteAsset && styles == t.styleSheet && style == t.fontStyle && weight == t.fontWeight
+                    && character == t.characterSpacing && word == t.wordSpacing && line == t.lineSpacing
+                    && paragraph == t.paragraphSpacing && kerning == t.enableKerning && padding == t.extraPadding
+                    && rtl == t.isRightToLeftText && parse == t.parseCtrlCharacters && ortho == t.isOrthographic
+                    && rect.Equals(t.rectTransform.sizeDelta) && baseSize == c.F && lift == c.Lift && px == c.Px && FixedLayout(t);
+            }
+        }
+
         /// 一次构建要用的全部东西：度量、卡片，以及用来测量的临时文字。
         private sealed class Ctx
         {
@@ -56,12 +120,31 @@ namespace SectionedTooltips
             // 一次构建里每段文字会量几次（宽度、行、创建时）：所以每次构建只排一次，尺寸复用。
             private readonly Dictionary<float, Dictionary<string, Vector2>> sizes = new Dictionary<float, Dictionary<string, Vector2>>();
 
+            private Dictionary<float, Dictionary<string, Vector2>> previous;
+            private int previousRevision;
+
+            public void PrepareSizes(ref RetrySizes retry, bool fine)
+            {
+                if (!fine)
+                {
+                    retry.Capture(this);
+                    retry.Values = sizes;
+                }
+                else if (retry.Values != null && Scratch.fontSize == F && retry.Matches(this))
+                {
+                    previous = retry.Values;
+                    previousRevision = scratchRevision;
+                }
+            }
+
             /// rich 在 size 字号下的不换行尺寸。
             public Vector2 Size(string rich, float size)
             {
                 Dictionary<string, Vector2> bySize;
-                if (!sizes.TryGetValue(size, out bySize)) sizes[size] = bySize = new Dictionary<string, Vector2>();
                 Vector2 v;
+                if (previous != null && previousRevision == scratchRevision
+                    && previous.TryGetValue(size, out bySize) && bySize.TryGetValue(rich, out v)) return v;
+                if (!sizes.TryGetValue(size, out bySize)) sizes[size] = bySize = new Dictionary<string, Vector2>();
                 if (!bySize.TryGetValue(rich, out v))
                 {
                     long t0 = probe != null ? probe.ElapsedTicks : 0L;
@@ -138,6 +221,7 @@ namespace SectionedTooltips
 
         /// 每次构建都用来量的文字，放在根节点下复用，不是每张单子都新建。
         private static TextMeshProUGUI scratch;
+        private static int scratchRevision; // 嵌套建卡重设了 scratch 时，外层不再传递尺寸。
 
         private static TextMeshProUGUI Scratch(TMP_Text tmp, float size)
         {
@@ -173,10 +257,12 @@ namespace SectionedTooltips
         /// full：建完整的还是收起的；room、roomW：窗口的高和宽（卡片单位）。
         private static void BuildFlow(TMP_Text tmp, LayoutResult r, GameItemElement item, bool full, float room, float roomW, GameItemElement sourceItem = null)
         {
-            if (BuildCard(tmp, r, item, sourceItem, full, room, roomW, false)) return;
+            RetrySizes retry = new RetrySizes();
+            scratchRevision++;
+            if (BuildCard(tmp, r, item, sourceItem, full, room, roomW, false, ref retry)) return;
             Drop(card);
             card = null;
-            BuildCard(tmp, r, item, sourceItem, full, room, roomW, true);
+            BuildCard(tmp, r, item, sourceItem, full, room, roomW, true, ref retry);
         }
 
         /// 这张单子实际要画的排版。收起价格影响因素时，附加信息里那几行（“市场  日用品救济行动 -40%”、“黑市溢价  +70%”）先拿掉；
@@ -241,7 +327,7 @@ namespace SectionedTooltips
         }
 
         /// 建一张单子。fine：每行另起一块（见 BuildFlow）。单子比窗口高、还没按行分块时返回 false：这张半成品不要了，调用方按行分块重建。
-        private static bool BuildCard(TMP_Text tmp, LayoutResult source, GameItemElement item, GameItemElement sourceItem, bool full, float room, float roomW, bool fine)
+        private static bool BuildCard(TMP_Text tmp, LayoutResult source, GameItemElement item, GameItemElement sourceItem, bool full, float room, float roomW, bool fine, ref RetrySizes retry)
         {
             // 上一张卡片留着，只是隐藏，鼠标回到它的物品时直接用。
             if (card != null) card.gameObject.SetActive(false);
@@ -291,6 +377,7 @@ namespace SectionedTooltips
             c.TagColors = TagColorsNow();
             c.TagWash = Settings.On(Settings.TagBackground);
             c.Scratch = Scratch(tmp, c.F);
+            c.PrepareSizes(ref retry, fine);
 
             Parts p = Parts.From(r);
             for (int i = 0; i < p.Extras.Count; i++) p.Chips.Add(ChipsOf(item, p.Extras[i]));
@@ -398,7 +485,11 @@ namespace SectionedTooltips
             roomW *= lift;
             bool asideColumn = sideRows > 0 && ((lines > 0 && sideRows > lines) || h > c.Room);
             // 比窗口高：按行分块重新建一次（BuildFlow），这张半成品不要了。
-            if (h > c.Room && !c.Fine) return false;
+            if (h > c.Room && !c.Fine)
+            {
+                if (!retry.Matches(c)) retry.Values = null;
+                return false;
+            }
             if (asideColumn || h > c.Room)
             {
                 float head = pieces.Count > 0 ? pieces[0].Top : footTop;
