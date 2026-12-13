@@ -22,6 +22,57 @@ namespace SectionedTooltips
         /// 当前这张是完整的还是收起的。
         private static bool builtFull;
         private static Vector2 cardSize;
+        private static Geometry builtGeometry;
+
+        // 始终与建卡时的值比较，避免微小抖动逐帧累积。
+        private struct Geometry
+        {
+            public int Version;
+            public float Width, Height, ScaleX, ScaleY, TextScale, Pixels;
+            public TMP_FontAsset Font;
+            public Material Material;
+            public float Size, Character, Word, Line, Paragraph, Boost, Floor;
+            public bool Cjk;
+
+            public bool Matches(Geometry g)
+            {
+                return Version == g.Version && Cjk == g.Cjk && ReferenceEquals(Font, g.Font)
+                    && ReferenceEquals(Material, g.Material) && Boost == g.Boost && Floor == g.Floor
+                    && Math.Abs(Width - g.Width) < 0.05f && Math.Abs(Height - g.Height) < 0.05f
+                    && Math.Abs(ScaleX - g.ScaleX) < 0.0001f && Math.Abs(ScaleY - g.ScaleY) < 0.0001f
+                    && Math.Abs(TextScale - g.TextScale) < 0.0001f && Math.Abs(Pixels - g.Pixels) < 0.0001f
+                    && Math.Abs(Size - g.Size) < 0.001f && Math.Abs(Character - g.Character) < 0.001f
+                    && Math.Abs(Word - g.Word) < 0.001f && Math.Abs(Line - g.Line) < 0.001f
+                    && Math.Abs(Paragraph - g.Paragraph) < 0.001f;
+            }
+        }
+
+        private static Geometry MeasureGeometry(TMP_Text tmp, Rect screen)
+        {
+            Geometry g = new Geometry();
+            Vector3 scale = root.localScale;
+            g.ScaleX = Mathf.Abs(scale.x);
+            g.ScaleY = Mathf.Abs(scale.y);
+            g.Width = g.ScaleX > 0f ? screen.width / g.ScaleX : float.MaxValue;
+            g.Height = g.ScaleY > 0f ? screen.height / g.ScaleY : float.MaxValue;
+            float rs = Mathf.Abs(root.lossyScale.y), ts = Mathf.Abs(tmp.rectTransform.lossyScale.y);
+            g.TextScale = ts > 0f && rs > 0f ? ts / rs : 1f;
+            Canvas canvas = rootCanvas.rootCanvas;
+            float cs = Mathf.Abs(canvas.transform.lossyScale.y);
+            g.Pixels = cs > 0f && rs > 0f ? rs / cs * canvas.scaleFactor : 1f;
+            g.Font = tmp.font;
+            g.Material = tmp.fontSharedMaterial;
+            g.Size = tmp.fontSize;
+            g.Character = tmp.characterSpacing;
+            g.Word = tmp.wordSpacing;
+            g.Line = tmp.lineSpacing;
+            g.Paragraph = tmp.paragraphSpacing;
+            g.Cjk = TextUnits.CjkLocale;
+            // 兼容层探测字体模组时可能递增 Version。
+            Compat.SmallTextResized(out g.Boost, out g.Floor);
+            g.Version = Settings.Version;
+            return g;
+        }
 
         /// 已经建好、藏在根节点下的估价单，回到同一个物品时只需再显示一次。
         private sealed class Built
@@ -29,7 +80,7 @@ namespace SectionedTooltips
             public LayoutResult For;
             public GameItemElement Item;
             public GameItemElement SourceItem;
-            public int Version;
+            public Geometry Geometry;
             public RectTransform Card;
             public Vector2 Size;
             /// 完整的单子（展开键按着，或者没开收起）。
@@ -101,9 +152,9 @@ namespace SectionedTooltips
             SyncRootCanvas(parent);
             DevBeforeShow(tmp, item, parent, win);
             bool full = Expand.Full;
-            bool current = !fresh && card != null && ReferenceEquals(builtFor, r) && ReferenceEquals(builtItem, item)
-                && ReferenceEquals(builtSourceItem, sourceItem) && builtFull == full;
-            if (!current && !Reuse(r, item, sourceItem, full))
+            Rect screen = Panels.ScreenRect(parent, win);
+            Geometry geometry = MeasureGeometry(tmp, screen);
+            if (!Reuse(r, item, sourceItem, full, geometry))
             {
                 if (!BuildNow(sourceItem, hidden))
                 {
@@ -112,13 +163,11 @@ namespace SectionedTooltips
                     RestoreFade();
                     return;
                 }
-                // 窗口的高和宽换成卡片单位：比窗口高的单子分栏，分栏后比窗口宽的整张缩小（见 BuildCard）。
-                float sy = Mathf.Abs(root.localScale.y), sx = Mathf.Abs(root.localScale.x);
-                Rect screen = Panels.ScreenRect(parent, win);
-                Build(tmp, r, item, sourceItem, full, sy > 0f ? screen.height / sy : float.MaxValue, sx > 0f ? screen.width / sx : float.MaxValue);
+                builtGeometry = geometry;
+                Build(tmp, r, item, sourceItem, full, geometry.Height, geometry.Width);
             }
             if (card != null && !card.gameObject.activeSelf) card.gameObject.SetActive(true);
-            Position(parent, win);
+            Position(parent, win, screen);
             Raise();
             Fade(win);
             DevShown(item);
@@ -224,13 +273,12 @@ namespace SectionedTooltips
             if (rootCanvas.sortingOrder != targetOrder) rootCanvas.sortingOrder = targetOrder;
         }
 
-        private static void Position(RectTransform parent, RectTransform win)
+        private static void Position(RectTransform parent, RectTransform win, Rect screen)
         {
             (box != null ? box : win).GetWorldCorners(corners);
             Vector3 bl = parent.InverseTransformPoint(corners[0]), tr = parent.InverseTransformPoint(corners[2]);
             float sx = Mathf.Abs(root.localScale.x), sy = Mathf.Abs(root.localScale.y);
             float w = cardSize.x * sx, h = cardSize.y * sy;
-            Rect screen = Panels.ScreenRect(parent, win);
             // 装箱单伸出单子的宽度，以及连同装箱单的总高度（root 单位）。
             float k = card != null ? Mathf.Abs(card.localScale.x) : 1f;
             float pw = pack != null ? pack.Out * k * sx : 0f;
@@ -348,28 +396,39 @@ namespace SectionedTooltips
                 badge.SetAsLastSibling();
         }
 
-        /// 如果这个排版和物品有存好的估价单，就显示它。
-        private static bool Reuse(LayoutResult r, GameItemElement item, GameItemElement sourceItem, bool full)
+        /// 列表首项是当前卡，其余为留存卡。
+        private static int FindSlip(LayoutResult r, GameItemElement item, GameItemElement sourceItem, bool full, Geometry geometry)
         {
             for (int i = 0; i < slips.Count; i++)
             {
                 Built s = slips[i];
                 if (!ReferenceEquals(s.For, r) || !ReferenceEquals(s.Item, item) || !ReferenceEquals(s.SourceItem, sourceItem)
-                    || s.Version != Settings.Version || s.Card == null || s.Full != full) continue;
-                slips.RemoveAt(i);
-                slips.Insert(0, s);
-                if (card != null && card != s.Card) card.gameObject.SetActive(false);
-                card = s.Card;
-                cardSize = s.Size;
-                builtFor = s.For;
-                builtItem = s.Item;
-                builtSourceItem = s.SourceItem;
-                builtFull = s.Full;
-                pack = s.Pack;
-                card.gameObject.SetActive(true);
-                return true;
+                    || s.Full != full || !s.Geometry.Matches(geometry)) continue;
+                return i;
             }
-            return false;
+            return -1;
+        }
+
+        private static bool Reuse(LayoutResult r, GameItemElement item, GameItemElement sourceItem, bool full, Geometry geometry)
+        {
+            int i = FindSlip(r, item, sourceItem, full, geometry);
+            if (i < 0) return false;
+            Built s = slips[i];
+            if (s.Card == null) return false;
+            // 当前卡也走同一套键，命中时不移动列表或重复激活。
+            if (i == 0 && ReferenceEquals(card, s.Card) && ReferenceEquals(builtFor, r) && ReferenceEquals(builtItem, item)) return true;
+            slips.RemoveAt(i);
+            slips.Insert(0, s);
+            if (card != null && card != s.Card) card.gameObject.SetActive(false);
+            card = s.Card;
+            cardSize = s.Size;
+            builtFor = s.For;
+            builtItem = s.Item;
+            builtSourceItem = s.SourceItem;
+            builtFull = s.Full;
+            pack = s.Pack;
+            card.gameObject.SetActive(true);
+            return true;
         }
 
         /// 刚建过单子时，新物品等一帧再建；连续悬停在同一件上时正常更新。
@@ -415,7 +474,7 @@ namespace SectionedTooltips
             {
                 Built s = slips[i];
                 if (s.Card == card) slips.RemoveAt(i);
-                else if (s.Card == null || s.Version != Settings.Version || slips.Count >= KeptSlips
+                else if (s.Card == null || s.Geometry.Version != Settings.Version || slips.Count >= KeptSlips
                     || (ReferenceEquals(s.Item, item) && (s.Full == builtFull && ReferenceEquals(s.SourceItem, builtSourceItem)
                         || !ReferenceEquals(s.For, r))))
                 {
@@ -427,7 +486,7 @@ namespace SectionedTooltips
             b.For = r;
             b.Item = item;
             b.SourceItem = builtSourceItem;
-            b.Version = Settings.Version;
+            b.Geometry = builtGeometry;
             b.Card = card;
             b.Size = cardSize;
             b.Full = builtFull;

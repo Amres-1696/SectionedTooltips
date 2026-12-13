@@ -16,6 +16,7 @@ namespace SectionedTooltips
         private sealed class Parts
         {
             public Row Name;
+            public bool? PreviewPrices;
             /// 名称下面的行（厂商、标签、备注），按游戏给的顺序。
             public readonly List<Row> Extras = new List<Row>();
             /// 对应 Extras 每一行：是“[机器]”那行标签时给出分类标签，否则为 null。
@@ -333,7 +334,7 @@ namespace SectionedTooltips
         /// 关掉价格明细时只留大字价格：其他的“标签 …… 数值”行不要，但同一节里的标记（“已上锁”）留着；没有大字价格可留时全都留。
         private static bool ShowPriceRow(Parts p, Row row)
         {
-            return Settings.On(Settings.ShowPriceDetails) || p.Price == null || !row.IsPair;
+            return (p.PreviewPrices ?? Settings.On(Settings.ShowPriceDetails)) || p.Price == null || !row.IsPair;
         }
 
         /// 价格写大并加粗；多大由 PriceSize 设置决定。

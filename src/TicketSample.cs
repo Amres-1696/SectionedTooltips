@@ -150,13 +150,7 @@ namespace SectionedTooltips
             kinds.Add(SampleChip("MACHINE", "sample_tags"));
             kinds.Add(SampleChip("HOUSEHOLD_GOOD", "sample_tag_household"));
             kinds.Add(SampleChip("CONTRABAND", "sample_tag_contraband"));
-            Parts p = new Parts();
-            p.Price = Pair(SectionedTooltipsMod.L("sample_price"), price, Palette.None);
-            if (look.Prices)
-            {
-                p.Prices.Add(Pair(SectionedTooltipsMod.L("sample_base"), "1520", Palette.None));
-                p.Prices.Add(Pair(SectionedTooltipsMod.L("sample_buy"), "225", Palette.Turquoise));
-            }
+            Parts p = SamplePrices(look, price);
             Block machine = new Block();
             machine.Key = Sections.Machine;
             machine.Rows.Add(Pair(SectionedTooltipsMod.L("sample_output"), SectionedTooltipsMod.L("sample_output_value"), Palette.Turquoise));
@@ -268,6 +262,18 @@ namespace SectionedTooltips
             if (index < 0 || index >= Papers.Length) index = 0;
             paper = Papers[index][0];
             edge = Papers[index][2];
+        }
+
+        private static Parts SamplePrices(SampleLook look, string price)
+        {
+            Parts p = new Parts { PreviewPrices = look.Prices };
+            p.Price = Pair(SectionedTooltipsMod.L("sample_price"), price, Palette.None);
+            if (look.Prices)
+            {
+                p.Prices.Add(Pair(SectionedTooltipsMod.L("sample_base"), "1520", Palette.None));
+                p.Prices.Add(Pair(SectionedTooltipsMod.L("sample_buy"), "225", Palette.Turquoise));
+            }
+            return p;
         }
 
         /// 给设置示例用的“标签 …… 数值”行。
