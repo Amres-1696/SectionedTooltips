@@ -29,6 +29,7 @@ namespace SectionedTooltips
             /// 游戏的标签行去掉“[标签]”后的文字（“破旧 -75%”）：画在名字下面，不单独占一节。
             public readonly List<string> Features = new List<string>();
             public Row Price;
+            public string PriceNumber;
             /// 价格后面括号里的内容（“进价 250+722”）。
             public List<Seg> NoteSegs = new List<Seg>();
             /// 价格注解的富文本，用当前纸的墨色。
@@ -70,12 +71,13 @@ namespace SectionedTooltips
                         }
                         else if (bl.Key == Sections.Value)
                         {
+                            string number;
+                            List<Seg> note, tail;
                             if (p.Price == null && row.IsPair && LocTemplates.IsPriceLabel(TextUnits.Plain(row.Label).Trim())
-                                && LeadingNumber(TextUnits.Plain(row.Value)).Length > 0)
+                                && SplitPrice(row.Value, out number, out note, out tail))
                             {
                                 p.Price = row;
-                                List<Seg> note, tail;
-                                SplitPrice(row.Value, out note, out tail);
+                                p.PriceNumber = number;
                                 // “预估价值：1478，基础价值：1478”：没有括号，逗号后面又是另一个值。
                                 string notePlain = TextUnits.Plain(note).Trim().TrimStart('，', ',', '、').Trim();
                                 if (tail.Count == 0 && notePlain.IndexOfAny(new char[] { '（', '(' }) < 0 && PairFromPlain(notePlain) != null)
@@ -83,11 +85,12 @@ namespace SectionedTooltips
                                     tail = note;
                                     note = new List<Seg>();
                                 }
-                                p.NoteSegs = note;
                                 // “售价：50（进价 50） 标价：50”：括号后面的标价单独占一行。
                                 Row extra = PairFromPlain(TextUnits.Plain(tail).Trim().TrimStart('，', ',', '、'));
                                 // 和售价一样的标价等于没说。
-                                if (extra != null && !SamePrice(p, extra)) p.Prices.Add(extra);
+                                if (extra == null) note.AddRange(tail);
+                                else if (!SamePrice(p, extra)) p.Prices.Add(extra);
+                                p.NoteSegs = note;
                             }
                             // 或者在下一行（“售价：650（进价 585+65）” / “标价：650”）。
                             else if (!(p.Prices.Count == 0 && j > 0 && ReferenceEquals(bl.Rows[j - 1], p.Price) && SamePrice(p, row))) p.Prices.Add(row);
@@ -123,7 +126,7 @@ namespace SectionedTooltips
         private static bool SamePrice(Parts p, Row row)
         {
             return p.Price != null && row.IsPair && LocTemplates.IsListPriceLabel(TextUnits.Plain(row.Label).Trim())
-                && TextUnits.Plain(row.Value).Trim() == LeadingNumber(TextUnits.Plain(p.Price.Value));
+                && TextUnits.Plain(row.Value).Trim() == p.PriceNumber;
         }
 
         /// 去掉游戏“[标签]”前缀后的标签行：“破旧 -75%”。
@@ -341,7 +344,8 @@ namespace SectionedTooltips
 
         private static string BigPrice(Parts p)
         {
-            return "<b>" + LeadingNumber(TextUnits.Plain(p.Price.Value)) + "</b>";
+            // 设置预览直接构造 Price，值只有数字，不经过 Parts.From。
+            return "<b>" + (p.PriceNumber ?? TextUnits.Plain(p.Price.Value).Trim()) + "</b>";
         }
 
         /// 把“[赃物（14%热度）]”这样的标记拆成“赃物”和“14%热度”（没有括号时后半为空）。游戏可能把物品标签写在同一行（“[赃物（14%热度）] [麻醉品] [医疗品]”）；标记在自己的右括号处结束，后面的标签丢掉。
@@ -439,49 +443,58 @@ namespace SectionedTooltips
         /// 单子上最小的字号相对正文的比例，抬字号时按它算。实际最小的是页脚单号和格子堆叠数（0.65），这里留一点余量。
         private const float MinFontShare = 0.6f;
 
-        private static string LeadingNumber(string s)
+        private static bool SplitPrice(List<Seg> value, out string number, out List<Seg> note, out List<Seg> tail)
         {
-            s = s.Trim();
+            note = tail = null;
+            string plain = TextUnits.Plain(value);
+            string merged = plain.TrimStart();
             int end = 0;
-            for (int i = 0; i < s.Length; i++)
+            for (int i = 0; i < merged.Length; i++)
             {
-                char ch = s[i];
+                char ch = merged[i];
                 if (char.IsDigit(ch)) end = i + 1;
                 else if (ch != '.' && ch != ',' && (i != 0 || ch != '-')) break;
             }
             // “Est. Value: 300, Base Value: 250” 里的逗号分隔明细，数字结束在前一位。
-            return s.Substring(0, end);
-        }
+            number = merged.Substring(0, end);
+            if (end == 0) return false;
 
-        /// 把价格数值“50（进价 50） 标价：50”拆成数字后面到右括号之前的部分（note），以及之后的部分（tail），颜色保留。
-        private static void SplitPrice(List<Seg> value, out List<Seg> note, out List<Seg> tail)
-        {
+            // 合并文本只识别一次数字。按可见字符跨段消费，保留标签和原段样式。
+            int skip = plain.Length - merged.Length + end;
             note = new List<Seg>();
             tail = new List<Seg>();
-            bool numberCut = false, inTail = false;
+            bool inTail = false;
             for (int i = 0; i < value.Count; i++)
             {
                 Seg s = value[i];
                 if (s.Bar != null) continue;
                 if (inTail) { tail.Add(s); continue; }
                 string t = s.Text;
-                if (!numberCut && t.Trim().Length > 0)
+                if (string.IsNullOrEmpty(t)) continue;
+                if (skip > 0)
                 {
-                    t = t.TrimStart();
-                    t = t.Substring(LeadingNumber(t).Length);
-                    numberCut = true;
+                    List<Unit> units = new List<Unit>();
+                    TextUnits.Append(units, t, i);
+                    StringBuilder remaining = new StringBuilder();
+                    foreach (Unit u in units)
+                    {
+                        if (!u.Tag && skip > 0) skip--;
+                        else remaining.Append(u.Text);
+                    }
+                    t = remaining.ToString();
                 }
                 int close = t.IndexOfAny(new char[] { '）', ')' });
                 if (close >= 0)
                 {
                     note.Add(s.With(t.Substring(0, close + 1)));
                     string rest = t.Substring(close + 1);
-                    if (rest.Trim().Length > 0) tail.Add(s.With(rest));
+                    if (rest.Length > 0) tail.Add(s.With(rest));
                     inTail = true;
                     continue;
                 }
                 if (t.Length > 0) note.Add(s.With(t));
             }
+            return true;
         }
 
         /// “标价：50”转成标签/数值行，转不了返回 null。
