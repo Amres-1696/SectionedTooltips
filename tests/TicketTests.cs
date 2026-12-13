@@ -110,6 +110,45 @@ namespace SectionedTooltips
             slips.Clear();
         }
 
+        // 最后运行：第三次真实计数会在本测试进程中永久熔断。
+        private static void TestBuildFailure()
+        {
+            var r = new LayoutResult();
+            var item = (GameItemElement)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(GameItemElement));
+            var wide = new Geometry { Width = 1280, Height = 720 };
+            slips.Add(new Built { For = r, Item = item, SourceItem = item, Geometry = wide });
+            for (int i = 0; i < 4; i++)
+            {
+                var next = (GameItemElement)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(GameItemElement));
+                if (!BuildNow(new LayoutResult(), next, next, false, wide)) throw new Exception("new item delayed");
+                builtSourceItem = next;
+            }
+            var fault = new Exception("injected ticket failure");
+            builtGeometry = wide;
+            RecordFailure(r, item, item, true, fault);
+            var jitter = wide;
+            jitter.Width += .002f;
+            for (int i = 0; i < 100; i++)
+                if (BuildNow(r, item, item, true, jitter)) throw new Exception("retry every frame");
+            if (FindSlip(r, item, item, false, wide) != 0 || !BuildNow(r, item, item, false, wide))
+                throw new Exception("collapsed card blocked");
+            if (!BuildNow(new LayoutResult(), item, item, true, wide)
+                || !BuildNow(r, null, item, true, wide) || !BuildNow(r, item, null, true, wide))
+                throw new Exception("different layout/item/source blocked");
+            var narrow = wide;
+            narrow.Width = 700;
+            if (!BuildNow(r, item, item, true, narrow)) throw new Exception("resize blocked");
+            builtGeometry = narrow;
+            RecordFailure(r, item, item, true, fault);
+            if (Fuse.IsOpen(Fuse.TicketKey) || !BuildNow(r, item, item, true, wide)
+                || BuildNow(r, item, item, true, narrow)) throw new Exception("replacement failure");
+            narrow.Version++;
+            if (!BuildNow(r, item, item, true, narrow)) throw new Exception("version blocked");
+            builtGeometry = narrow;
+            RecordFailure(r, item, item, true, fault);
+            if (!Fuse.IsOpen(Fuse.TicketKey) || failed != null) throw new Exception("ticket fuse");
+        }
+
         private static void TestDraft()
         {
             var original = Settings.ShowPriceDetails;
@@ -159,6 +198,7 @@ namespace SectionedTooltips
             Layout.TestContentLists();
             TestSlipKeys();
             TestDraft();
+            TestBuildFailure();
             Console.WriteLine("Ticket tests passed");
         }
     }

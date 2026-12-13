@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text;
 using HarmonyLib;
 using TMPro;
@@ -63,6 +64,42 @@ namespace SectionedTooltips
         }
 
         private static MethodInfo tooltipFunc;
+
+        // 外部缓存可跨 Hide 命中。每件物品每种模式只保留最后一次对账通过的视图（含来源追加行）。
+        private sealed class TicketView
+        {
+            internal RichText Text;
+            internal LayoutResult Basis, Result;
+            internal int Version;
+        }
+
+        private static readonly ConditionalWeakTable<GameItemElement, TicketView> normalViews = new ConditionalWeakTable<GameItemElement, TicketView>();
+        private static readonly ConditionalWeakTable<GameItemElement, TicketView> advancedViews = new ConditionalWeakTable<GameItemElement, TicketView>();
+
+        internal static void NoteTicket(GameItemElement item, RichText text, ItemDrawerTooltip.Request request, bool ran, bool advanced)
+        {
+            if (Capture.Depth > 0) return;
+            var views = advanced ? advancedViews : normalViews;
+            var matched = ran ? ItemDrawerTooltip.Match(request, item, text) : null;
+            if (ran && item != null)
+            {
+                views.Remove(item);
+                if (matched != null && !matched.Drawer && ReferenceEquals(matched.Subject, item))
+                    views.Add(item, new TicketView { Text = text, Basis = matched.BaseResult, Result = matched.Result, Version = Settings.Version });
+            }
+            else if (request != null && !request.Drawer && ReferenceEquals(request.Owner, item) && item != null)
+            {
+                TicketView view;
+                if (views.TryGetValue(item, out view) && view.Version == Settings.Version && ReferenceEquals(view.Text, text)
+                    && ReferenceEquals(Layout.LastItem, item) && view.Basis != null && ReferenceEquals(view.Basis, Layout.LastResult))
+                {
+                    request.Subject = item;
+                    request.Result = view.Result;
+                    matched = request;
+                }
+            }
+            Note(item, matched == null ? null : text, matched);
+        }
 
         internal static void Note(GameItemElement item, RichText text, ItemDrawerTooltip.Request drawer)
         {
