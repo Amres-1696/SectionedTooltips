@@ -84,7 +84,7 @@ namespace SectionedTooltips
                 IList slices = SliceAccess.Slices(builder);
                 r.Prefix = new object[slices.Count];
                 slices.CopyTo(r.Prefix, 0);
-                r.PrefixHash = SliceAccess.Hash(r.Prefix);
+                r.PrefixHash = SliceAccess.Hash(r.Prefix, forBuild: true);
             }
             r.Subject = subject;
             r.Result = Layout.LastResult;
@@ -122,7 +122,7 @@ namespace SectionedTooltips
                 if (r.Prefix == null || slices.Count < r.Prefix.Length) return;
                 for (int i = 0; i < r.Prefix.Length; i++)
                     if (!ReferenceEquals(slices[i], r.Prefix[i])) return;
-                if (SliceAccess.Hash(r.Prefix) != r.PrefixHash) return;
+                if (SliceAccess.Hash(r.Prefix, forBuild: true) != r.PrefixHash) return;
                 if (slices.Count > r.Prefix.Length && Settings.On(Settings.ShowModInfo))
                 {
                     string name = EmporiumOption.ShowModSourceInTooltip ? ModSourceHelper.GetItemModName(item) : null;
