@@ -20,12 +20,14 @@ namespace SectionedTooltips
         private static string lastName = "";
         private static int lastInside;
 
-        internal static bool On { get { return Settings.Debug != null && Settings.Debug.Value; } }
+        internal static bool On { get { return SectionedTooltipsMod.Active && Settings.On(Settings.Enabled) && Settings.Debug != null && Settings.Debug.Value; } }
 
         /// 一次 GetTooltipBasic 调用：游戏和其他模组的部分、我们的部分，以及是不是重新排过版。
         internal static void Tooltip(GameItem item, double basic, double ours, bool fresh)
         {
-            Hook();
+            if (!On) return;
+            if (!hooked) hooked = TryHook(CanvasBegin, Frame);
+            if (!hooked) return;
             tooltipFrame = Time.frameCount;
             calls++;
             if (fresh) layouts++;
@@ -53,19 +55,50 @@ namespace SectionedTooltips
             readMs += ms;
         }
 
-        private static void Hook()
+        internal static bool TryHook(Canvas.WillRenderCanvases begin, Canvas.WillRenderCanvases end)
         {
-            if (hooked) return;
-            hooked = true;
-            Canvas.preWillRenderCanvases += () => canvasStart = System.Diagnostics.Stopwatch.GetTimestamp();
-            Canvas.willRenderCanvases += Frame;
+            try
+            {
+                Canvas.preWillRenderCanvases += begin;
+                Canvas.willRenderCanvases += end;
+                return true;
+            }
+            catch
+            {
+                Unhook(begin, end);
+                return false;
+            }
+        }
+
+        internal static void Unhook(Canvas.WillRenderCanvases begin, Canvas.WillRenderCanvases end)
+        {
+            Canvas.preWillRenderCanvases -= begin;
+            Canvas.willRenderCanvases -= end;
+        }
+
+        internal static void Stop()
+        {
+            if (hooked) Unhook(CanvasBegin, Frame);
+            hooked = false;
+            canvasStart = 0;
+            tooltipFrame = -1;
+            since = -1f;
+            lines = lastInside = 0;
+            lastName = "";
+            ResetWindow();
+        }
+
+        private static void CanvasBegin()
+        {
+            if (hooked && On) canvasStart = System.Diagnostics.Stopwatch.GetTimestamp();
         }
 
         /// 每帧一次，在 canvas 重建之后。
         private static void Frame()
         {
-            if (!On) return;
+            if (!hooked || !On || canvasStart == 0) return;
             double canvas = (System.Diagnostics.Stopwatch.GetTimestamp() - canvasStart) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            canvasStart = 0;
             double ms = Time.unscaledDeltaTime * 1000.0;
             frames++;
             frameMs += ms;
@@ -94,6 +127,11 @@ namespace SectionedTooltips
                     frames, frameMs / frames, frameMax, canvasMs / frames, tip));
             }
             since = now;
+            ResetWindow();
+        }
+
+        private static void ResetWindow()
+        {
             frames = tipFrames = calls = layouts = fingerprints = reads = readItems = 0;
             frameMs = frameMax = tipFrameMs = basicMs = oursMs = canvasMs = tipCanvasMs = fingerprintMs = readMs = 0.0;
             items.Clear();
