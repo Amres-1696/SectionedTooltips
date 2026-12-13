@@ -98,7 +98,7 @@ namespace SectionedTooltips
     {
         internal static System.Collections.IList Slices(RichTextBuilder b) { return b; }
         internal static Seg Read(object s) { return (Seg)s; }
-        internal static int Hash(System.Collections.IList list)
+        internal static int Hash(System.Collections.IList list, bool forBuild = false)
         {
             int h = 0;
             foreach (Seg s in list) h = h * 31 + s.Text.GetHashCode();

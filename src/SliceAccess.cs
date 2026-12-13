@@ -44,7 +44,7 @@ namespace SectionedTooltips
         }
 
         /// 排版读取的文字、样式和换行都参与指纹。命中缓存时不用构造 Seg。
-        internal static int Hash(IList slices)
+        internal static int Hash(IList slices, bool forBuild = false)
         {
             unchecked
             {
@@ -60,10 +60,19 @@ namespace SectionedTooltips
                         | ((bool)fStrike.GetValue(slice) ? 8 : 0)
                         | ((bool)fNewLine.GetValue(slice) ? 16 : 0);
                     h = h * 31 + flags;
-                    h = h * 31 + (int)(Palette)fColor.GetValue(slice);
+                    Palette color = (Palette)fColor.GetValue(slice);
+                    Palette ul = (Palette)fUl.GetValue(slice), st = (Palette)fSt.GetValue(slice);
+                    // Build 浅拷贝列表，TextSlice.GetString 会把默认装饰色原地补成文字色。
+                    // 仅跨 Build 对账时比较实际颜色，排版缓存仍使用原始字段。
+                    if (forBuild)
+                    {
+                        if (ul == Palette.None) ul = color;
+                        if (st == Palette.None) st = color;
+                    }
+                    h = h * 31 + (int)color;
                     h = h * 31 + (int)(Palette)fBg.GetValue(slice);
-                    h = h * 31 + (int)(Palette)fUl.GetValue(slice);
-                    h = h * 31 + (int)(Palette)fSt.GetValue(slice);
+                    h = h * 31 + (int)ul;
+                    h = h * 31 + (int)st;
                 }
                 return h;
             }

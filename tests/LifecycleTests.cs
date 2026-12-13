@@ -91,6 +91,45 @@ class LifecycleTests
         End(state, null);
         Check(a.Text == title && b.Text == desc && Capture.Depth == 0, "copy");
     }
+    static void TicketPrefix()
+    {
+        var item = (GameItemElement)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(GameItemElement));
+        var text = (RichText)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(RichText));
+        var builder = new RichTextBuilder(80);
+        var slices = SliceAccess.Slices(builder);
+        var type = slices.GetType().GetGenericArguments()[0];
+        var slice = Activator.CreateInstance(type, new object[] { false });
+        const BindingFlags fields = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        type.GetField("text", fields).SetValue(slice, "test");
+        type.GetField("length", fields).SetValue(slice, 4);
+        type.GetField("color", fields).SetValue(slice, RenderHandler.ColorPalette.Gray);
+        slices.Add(slice);
+        var request = ItemDrawerTooltip.Begin(item);
+        try
+        {
+            Layout.LastItem = item;
+            Layout.LastResult = new LayoutResult();
+            ItemDrawerTooltip.Basic(item, builder);
+            ItemDrawerTooltip.Arrange(item, builder);
+            Check(request.SourceSeen, "source reached");
+            // Build copies the list but calls the real GetString on its shared slices.
+            type.GetMethod("GetString", fields).Invoke(slice, new object[] { -1 });
+            var seg = SliceAccess.Read(slice);
+            Check(seg.UnderlineColor == seg.Color && seg.StrikeColor == seg.Color, "native color defaults");
+            ItemDrawerTooltip.NoteOriginal(item, text);
+            Check(ItemDrawerTooltip.Match(request, item, text) == request, "native GetString rejected ticket");
+            request.Text = null;
+            type.GetField("underlineColor", fields).SetValue(slice, RenderHandler.ColorPalette.LightBlue);
+            ItemDrawerTooltip.NoteOriginal(item, text);
+            Check(ItemDrawerTooltip.Match(request, item, text) == null, "changed decoration accepted");
+        }
+        finally
+        {
+            ItemDrawerTooltip.End(request);
+            Layout.LastItem = null;
+            Layout.LastResult = null;
+        }
+    }
     static void Main()
     {
         var mod = new SectionedTooltipsMod();
@@ -103,6 +142,7 @@ class LifecycleTests
             mod.OnEnable(); mod.OnEnable();
             Check(((Delegate)AppDomain.CurrentDomain.GetData(slot)).GetInvocationList().Length == 2, "bridge");
             typeof(SectionedTooltipsMod).GetField("helpersPatched", Private).SetValue(null, true);
+            if (i == 0) TicketPrefix();
             Settings.Enabled.Set(false);
             int old = reads;
             Hover("en-name", "en-20"); language = "de"; Hover("en-name", "en-20");
