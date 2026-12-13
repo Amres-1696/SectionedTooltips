@@ -32,6 +32,7 @@ internal static class HeadlessTests
 
     private static void Run()
     {
+        TooltipLines();
         Widths();
         Wrapping();
         Fractions();
@@ -405,6 +406,66 @@ internal static class HeadlessTests
             Check(ItemDetailsSections.ReadPurification(builder).Signature == 0, "上游已提供百分比时不重复补充");
         }
         finally { AppDomain.CurrentDomain.SetData(slot, null); }
+    }
+
+    private static void TooltipLines()
+    {
+        const string hint = "双击以打开";
+        Line native = MakeLine(Sections.Container, " " + hint);
+        native.Segs[0].Color = RenderHandler.ColorPalette.LightBlue;
+        Block container = Layout.Group(new List<Line> { native, MakeLine(Sections.Container, "充电速度：每晚 +6"),
+            MakeLine(Sections.Container, hint + "（额外）") }, new RowOptions { Ticket = true })[0];
+        Block kept = container.WithoutContainerHint(hint);
+        Check(kept.Rows.Count == 2 && TextUnits.Plain(kept.Rows[0].Value) == "每晚 +6"
+            && kept.Rows[1].Plain == hint + "（额外）", "Container 只去掉原生提示，保留速度与未知行");
+        Check(container.Rows.Count == 3 && container.WithoutContainerHint(null) == container, "缺译文保留原节");
+
+        Settings.IsTicket = false;
+        Check(ItemDrawerTooltip.Begin(new GameItemElement()) == null, "Classic 普通物不接管追加行");
+        Settings.IsTicket = true;
+        GameItemElement item = new GameItemElement();
+        Layout.LastItem = item;
+        LayoutResult basis = Layout.LastResult = new LayoutResult { Blocks = new List<Block>() };
+        LayoutResult previous = null;
+        // 两个入口共用同一套请求回调。模拟首建、复用、数量变化和被其他模组截断。
+        foreach (string mode in new[] { "GetTooltip", "GetTooltipAdvanced", "changed", "skip", "builder", "text", "edit", "early", "hidden", "drawer" })
+        {
+            bool drawer = mode == "drawer";
+            GameItemElement owner = drawer ? new GameItemElement { identifier = "item_drawer", parentInventory = new GameInventory() } : item;
+            if (drawer) item.parentInventory = new GameInventory { Parent = owner };
+            ItemDrawerTooltip.Request r = ItemDrawerTooltip.Begin(owner);
+            try
+            {
+                RichTextBuilder b = new RichTextBuilder { new Seg { Text = "base" } };
+                RichText text = new RichText();
+                if (drawer) Check(ItemDrawerTooltip.Keep(new Frame { Item = item }, b), "抽屉捕获直接子物");
+                else ItemDrawerTooltip.Basic(item, b);
+                if (mode == "early") b.Add(new Seg { Text = "early" });
+                ItemDrawerTooltip.Arrange(owner, mode == "builder" ? new RichTextBuilder() : b);
+                string count = mode == "changed" ? "持有 0" : "持有 3";
+                b.Add(new Seg { NewLine = true });
+                b.Add(new Seg { Text = "Example", Italic = true, Color = RenderHandler.ColorPalette.LightBlue });
+                b.Add(new Seg { NewLine = true });
+                b.Add(new Seg { Text = count });
+                if (mode == "edit") b[0].Text = "changed";
+                if (mode == "hidden") Settings.ShowModInfo = new Settings.Switch { Value = false };
+                if (mode != "skip") ItemDrawerTooltip.NoteOriginal(owner, text);
+                var match = ItemDrawerTooltip.Match(r, owner, mode == "text" ? new RichText() : text);
+                if (mode == "skip" || mode == "builder" || mode == "text" || mode == "edit" || mode == "early")
+                    Check(match == null, mode + " 保留原窗");
+                else if (mode == "hidden") Check(match != null && match.Result == basis, "关闭附加信息");
+                else
+                {
+                    Check(match != null && match.Subject == item && match.Result.Blocks.Count == 1
+                        && match.Result.Blocks[0].Key == Sections.Mods && match.Result.Blocks[0].Rows.Count == 1
+                        && match.Result.Blocks[0].Rows[0].Plain == count && basis.Blocks.Count == 0, mode + " 持有数一次");
+                    if (mode == "GetTooltipAdvanced") Check(match.Result == previous, "追加行相同复用视图");
+                    if (mode == "changed") Check(match.Result != previous, "持有数变化刷新");
+                    previous = match.Result;
+                }
+            }
+            finally { ItemDrawerTooltip.End(r); Settings.ShowModInfo = null; }
+        }
     }
 
     private static Line MakeLine(string key, string text)

@@ -14,7 +14,7 @@ set CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe
   "%HERE%..\src\TextRules.cs" "%HERE%..\src\TextUnits.cs" ^
   "%HERE%..\src\LayoutModel.cs" "%HERE%..\src\LayoutRows.cs" "%HERE%..\src\Sections.cs" "%HERE%..\src\RowCorpus.cs" ^
   "%HERE%..\src\ItemDetailsSections.cs" ^
-  "%HERE%PureShim.cs" "%HERE%HeadlessTests.cs"
+  "%HERE%..\src\ItemDrawerTooltip.cs" "%HERE%PureShim.cs" "%HERE%HeadlessTests.cs"
 if errorlevel 1 exit /b 1
 
 "%HERE%headless.exe" "%HERE%corpus"

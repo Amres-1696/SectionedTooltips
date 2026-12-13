@@ -183,13 +183,24 @@ namespace SectionedTooltips
         /// 返回的是副本，原来的排版属于缓存。没有可拿掉的就原样返回。
         private static LayoutResult Visible(Ctx c, LayoutResult r)
         {
-            if (!c.FoldFactors || r.Blocks == null) return r;
+            if (r.Blocks == null) return r;
+            if (!c.FoldFactors && !r.Blocks.Exists(b => b.Key == Sections.Container)) return r;
             List<Block> blocks = new List<Block>(r.Blocks.Count);
-            bool removed = false;
+            bool removed = false, filtered = false;
             for (int i = 0; i < r.Blocks.Count; i++)
             {
                 Block bl = r.Blocks[i];
-                if (bl.Key != Sections.Mods) { blocks.Add(bl); continue; }
+                if (bl.Key == Sections.Container)
+                {
+                    string hint = null;
+                    try { hint = TextUnits.Plain(LocHelper.GetLocalizedMechanic("mech_container_tooltip") ?? "").Trim(); }
+                    catch { }
+                    Block visible = bl.WithoutContainerHint(hint);
+                    if (visible != bl) filtered = true;
+                    if (visible.Rows.Count > 0) blocks.Add(visible);
+                    continue;
+                }
+                if (!c.FoldFactors || bl.Key != Sections.Mods) { blocks.Add(bl); continue; }
                 Block kept = new Block();
                 kept.Key = bl.Key;
                 for (int j = 0; j < bl.Rows.Count; j++)
@@ -199,8 +210,8 @@ namespace SectionedTooltips
                 }
                 if (kept.Rows.Count > 0) blocks.Add(kept);
             }
-            if (!removed) return r;
-            Folded(c, "fold_factors");
+            if (removed) Folded(c, "fold_factors");
+            else if (!filtered) return r;
             LayoutResult view = new LayoutResult();
             view.Blocks = blocks;
             view.Contents = r.Contents;
@@ -542,10 +553,10 @@ namespace SectionedTooltips
             return Mathf.Round(v * c.Px) / c.Px;
         }
 
-        /// 这一节要不要画成估价单的一节。名称、价格、描述各有位置；装载那一节只有游戏的“双击打开”。
+        /// 这一节要不要画成估价单的一节。名称、价格、描述各有位置；装载节的原生操作行已在 Visible 中单独过滤。
         private static bool OnSlip(string key)
         {
-            return key != Sections.Title && key != Sections.Value && key != Sections.Desc && key != Sections.Container && key != Sections.Label;
+            return key != Sections.Title && key != Sections.Value && key != Sections.Desc && key != Sections.Label;
         }
 
         /// 估价单上的一块：一节、内容物或描述，画在自己的子节点里，分栏时整块移动。Top/Bottom 是画的时候的位置。
