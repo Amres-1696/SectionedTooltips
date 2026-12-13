@@ -105,7 +105,10 @@ namespace SectionedTooltips
             for (int i = 0; i < segs.Count; i++)
             {
                 Seg s = segs[i];
-                if (Drawn(s) || TextUnits.Plain(s.Text).Trim().Length == 0) continue;
+                if (Drawn(s) || string.IsNullOrEmpty(s.Text)) continue;
+                // Plain 会移除 sprite 等 TMP 标签，即使图元独占一段也要保留。
+                if (s.Bold || s.Text.IndexOf('<') >= 0) return ValueInks(segs);
+                if (s.Text.Trim().Length == 0) continue;
                 if (any && s.Color != color) one = false;
                 color = s.Color;
                 any = true;

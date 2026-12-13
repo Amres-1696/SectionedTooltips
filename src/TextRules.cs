@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 
 namespace SectionedTooltips
 {
@@ -179,28 +180,50 @@ namespace SectionedTooltips
         /// <summary>数字后面可以带短单位（“ml”“kg”“kJ”“格”），更长的就不当单位了。</summary>
         internal static bool ParseNumber(string s, out float v)
         {
-            v = 0f;
-            s = (s ?? "").Trim();
-            int end = 0;
-            while (end < s.Length && (char.IsDigit(s[end]) || s[end] == '.' || s[end] == ',' || (end == 0 && s[end] == '-'))) end++;
-            if (end == 0) return false;
-            string unit = s.Substring(end).Trim();
-            if (unit.Length > 3) return false;
-            for (int i = 0; i < unit.Length; i++) if (char.IsDigit(unit[i]) || unit[i] == '(' || unit[i] == '（') return false;
-            return float.TryParse(s.Substring(0, end).Replace(",", ""), System.Globalization.NumberStyles.Float,
-                System.Globalization.CultureInfo.InvariantCulture, out v);
+            return ReadNumber(s, true, out v);
         }
 
-        /// <summary>取开头那段数字（后面的注解不管）；没有数字返回 false。</summary>
+        /// 取开头那段数字（后面的注解不管）。
         internal static bool Number(string s, out float v)
+        {
+            return ReadNumber(s, false, out v);
+        }
+
+        private static bool ReadNumber(string s, bool checkUnit, out float v)
         {
             v = 0f;
             s = TrimStart(s ?? "");
-            int end = 0;
-            while (end < s.Length && (char.IsDigit(s[end]) || s[end] == '.' || s[end] == ',' || (end == 0 && s[end] == '-'))) end++;
-            if (end == 0) return false;
-            return float.TryParse(s.Substring(0, end).Replace(",", ""), System.Globalization.NumberStyles.Float,
-                System.Globalization.CultureInfo.InvariantCulture, out v);
+            int start = s.Length > 0 && s[0] == '-' ? 1 : 0;
+            int end = start;
+            while (end < s.Length && (char.IsDigit(s[end]) || s[end] == '.' || s[end] == ',')) end++;
+            if (end == start || end - start > 64 || !char.IsDigit(s[end - 1])) return false;
+            if (checkUnit)
+            {
+                string unit = s.Substring(end).Trim();
+                if (unit.Length > 3) return false;
+                foreach (char c in unit) if (char.IsDigit(c) || c == '(' || c == '（') return false;
+            }
+
+            // 游戏原生线程固定 InvariantCulture。TryParse 允许任意分组，先按来源文化验证。
+            NumberFormatInfo format = CultureInfo.CurrentCulture.NumberFormat;
+            int digits = 0;
+            bool grouped = false, fraction = false;
+            for (int i = start; i < end; i++)
+            {
+                char c = s[i];
+                if (char.IsDigit(c)) { digits++; continue; }
+                if (fraction || (grouped && digits != 3)) return false;
+                if (format.NumberDecimalSeparator == c.ToString()) fraction = true;
+                else
+                {
+                    if (digits == 0 || digits > 3 || format.NumberGroupSeparator != c.ToString()) return false;
+                    grouped = true;
+                }
+                digits = 0;
+            }
+            if (grouped && !fraction && digits != 3) return false;
+            return float.TryParse(s.Substring(0, end), NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint |
+                NumberStyles.AllowThousands, format, out v) && !float.IsInfinity(v) && !float.IsNaN(v);
         }
 
         // ---------------------------------------------------------------- 百分比列表

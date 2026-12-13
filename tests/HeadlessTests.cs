@@ -95,6 +95,23 @@ internal static class HeadlessTests
     private static void Fractions()
     {
         float a, b;
+        var thread = System.Threading.Thread.CurrentThread;
+        var saved = thread.CurrentCulture;
+        try
+        {
+            thread.CurrentCulture = new System.Globalization.CultureInfo("de-DE");
+            Check(TextRules.ReadFraction("1,5/10", false, null, null, out a, out b) && a / b == 0.15f, "逗号小数分数条");
+            Check(TextRules.ReadFraction("余 1,5 kg/10 kg", true, "余 ", "/", out a, out b) && a / b == 0.15f, "模板逗号小数");
+            Check(TextRules.ParseNumber("-1.234,5 kg", out a) && a == -1234.5f, "负数和本地化分组");
+            thread.CurrentCulture = System.Globalization.CultureInfo.InvariantCulture;
+            Check(TextRules.Number("-1,234.5 kg", out a) && a == -1234.5f, "原版千位和点小数");
+            Check(!TextRules.ReadFraction("1,5/10", true, "", "/", out a, out b), "来源与分组冲突时不猜测");
+            Check(!TextRules.ParseNumber("1,23,456", out a) && !TextRules.Number("1.2.3", out b), "拒绝错误分组与重复小数点");
+            Check(!TextRules.Number("", out a) && !TextRules.ParseNumber("   ", out b), "空行");
+            Check(!TextRules.ReadFraction(new string('9', 4096) + "/10", false, null, null, out a, out b), "极长数字不画条");
+        }
+        finally { thread.CurrentCulture = saved; }
+
         Check(TextRules.ParseFraction("400/400", out a, out b) && a == 400f && b == 400f, "解析 400/400");
         Check(TextRules.ParseFraction("20.23/12 kg", out a, out b) && a == 20.23f && b == 12f, "带小数和单位");
         Check(!TextRules.ParseFraction("耐久度 311/400", out a, out b), "整段不是纯分数时不认");

@@ -1111,6 +1111,10 @@ Steam 用户评论时间按北京时间换日，更新记录保留 Steam 页显�
 
 ### Task 02：统一数字消费边界并保留富文本
 
+- **状态**　已修复（待实机验证）
+- **核实与检查**　基于 c81c2c6 核对本机 GetTooltipBasic、RichTextBuilder、CultureBootstrap 和 TMP。跨段主价只消费一次，非键值尾注回填，单色富文本保留原段。两入口按线程文化校验分组，de-DE 的 1,5/10 为 15%，原版固定 InvariantCulture 时该输入不画条。临时目录 C# 5 正式和开发构建、git diff --check、完整源码 Ticket 断言 9/9、无头 148/148 通过。
+- **语料**　630/635，与基线逐行相同。water_filter 与 water_filter_adv 各 400/400、portable_water_purifier 300/300、hydroreed_filter 250/250、kotton_fabric 1000/1000 均是原有耐久度行从带「标签」的灰字（-1）变为浅青色（89），数值未变，未改期望。
+- **实机待测**　未启动游戏。R01 两种样式核对价格、警示、分数条和图元，搭配 Readable Fonts 检查换行。R04 配合 Item Details 检查按键与重复条。R07 配合 Appraisal Assistant、Spot On 对照鉴定前后及交易桌的原价、建议价和明细。
 - **优先级**　P1，首批
 - **关联问题编号**　P1-001、P1-002、P1-008，观察 P2-006
 - **任务目标**　确保可见数字、单位、尾注、图标与量条来自同一份源数据
