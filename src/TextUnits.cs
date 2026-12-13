@@ -116,11 +116,13 @@ namespace SectionedTooltips
         /// TextMeshPro 为 text 创建的字符数：除了标签都算。
         internal static int TmpChars(string text)
         {
-            List<Unit> units = new List<Unit>();
-            Append(units, text, 0);
-            int n = 0;
-            for (int i = 0; i < units.Count; i++)
-                if (!units[i].Tag && !char.IsLowSurrogate(units[i].Text[0])) n++;
+            if (text == null) return 0;
+            int n = 0, next;
+            for (int i = 0; i < text.Length; i = next)
+            {
+                int end = NextTag(text, i, out next);
+                for (; i < end; i++) if (!char.IsLowSurrogate(text[i])) n++;
+            }
             return n;
         }
 
@@ -167,9 +169,16 @@ namespace SectionedTooltips
 
         internal static int Width(string text)
         {
-            List<Unit> units = new List<Unit>();
-            Append(units, text, 0);
-            return Width(units);
+            if (text == null) return 0;
+            int w = 0, next;
+            for (int i = 0; i < text.Length; i = next)
+            {
+                int end = NextTag(text, i, out next);
+                for (; i < end; i++) w += CharWidth(text[i]);
+                // Match Append's current-culture prefix check on the complete tag.
+                if (end < next && text.Substring(end, next - end).StartsWith("<sprite")) w += 2 * Cell;
+            }
+            return w;
         }
 
         internal static string Plain(List<Unit> units)
@@ -190,9 +199,29 @@ namespace SectionedTooltips
 
         internal static string Plain(string text)
         {
-            List<Unit> units = new List<Unit>();
-            Append(units, text, 0);
-            return Plain(units);
+            if (text == null) return "";
+            int next;
+            int end = NextTag(text, 0, out next);
+            if (end == text.Length) return text;
+
+            StringBuilder sb = new StringBuilder();
+            sb.Append(text, 0, end);
+            while (next < text.Length)
+            {
+                int from = next;
+                end = NextTag(text, from, out next);
+                sb.Append(text, from, end - from);
+            }
+            return sb.ToString();
+        }
+
+        // [start, next) is the next complete tag. An unmatched '<' leaves the tail literal.
+        private static int NextTag(string text, int from, out int next)
+        {
+            int start = text.IndexOf('<', from);
+            int close = start < 0 ? -1 : text.IndexOf('>', start + 1);
+            next = close < 0 ? text.Length : close + 1;
+            return close < 0 ? text.Length : start;
         }
 
         internal static List<Unit> TrimStart(List<Unit> units)
