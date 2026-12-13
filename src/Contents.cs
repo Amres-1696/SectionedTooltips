@@ -366,8 +366,20 @@ namespace SectionedTooltips
 
         private static void PrepareGauges(Part part)
         {
-            part.LiquidGauges = part.Gauged && Liquids(part.Items) <= MaxLiquidGauges;
-            part.BatteryGauges = part.Gauged && Batteries(part.Items) <= MaxBatteryGauges;
+            if (!part.Gauged) return;
+            int liquids = 0, batteries = 0;
+            for (int i = 0; i < part.Items.Count; i++)
+            {
+                GameItem child = part.Items[i];
+                if (Hidden(child)) continue;
+                // 两种标签独立计数，读取其中一个失败不影响另一个。
+                try { if (child.IsTag(WaterHelper.LIQUID_CONTAINER_TAG)) liquids++; }
+                catch { }
+                try { if (child.IsTag(PowerTag)) batteries++; }
+                catch { }
+            }
+            part.LiquidGauges = liquids <= MaxLiquidGauges;
+            part.BatteryGauges = batteries <= MaxBatteryGauges;
         }
 
         private static Gauge GaugeFor(Part part, GameItem child)
@@ -504,27 +516,6 @@ namespace SectionedTooltips
         {
             try { return Math.Max(1, child.unitCount); }
             catch { return 1; }
-        }
-
-        private static int Liquids(List<GameItem> items)
-        {
-            return Tagged(items, WaterHelper.LIQUID_CONTAINER_TAG);
-        }
-
-        private static int Batteries(List<GameItem> items)
-        {
-            return Tagged(items, PowerTag);
-        }
-
-        private static int Tagged(List<GameItem> items, string tag)
-        {
-            int n = 0;
-            for (int i = 0; i < items.Count; i++)
-            {
-                try { if (!Hidden(items[i]) && items[i].IsTag(tag)) n++; }
-                catch { }
-            }
-            return n;
         }
 
         // 电池用游戏自己的琥珀色；液体用自身颜色，太浅就压暗。
