@@ -139,7 +139,7 @@ namespace SectionedTooltips
         /// 否则估价单上会出现两个同名标题。标题、描述不并：它们本来就按顺序分开。
         private static void MergeSplitSections(List<Block> blocks)
         {
-            for (int i = blocks.Count - 1; i >= 0; i--)
+            for (int i = 0; i < blocks.Count; i++)
             {
                 Block later = blocks[i];
                 if (later.Key == Sections.Title || later.Key == Sections.Desc) continue;
@@ -149,6 +149,7 @@ namespace SectionedTooltips
                     if (first.Key != later.Key) continue;
                     first.Rows.AddRange(later.Rows);
                     blocks.RemoveAt(i);
+                    i--;
                     break;
                 }
             }
