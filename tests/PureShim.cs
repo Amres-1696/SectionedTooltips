@@ -30,7 +30,13 @@ internal sealed class UISettings
     internal float GetCharWidthScale() { return Scale; }
 }
 
-internal sealed class RichTextBuilder { }
+internal sealed class RichTextBuilder : System.Collections.Generic.List<SectionedTooltips.Seg> { }
+internal sealed class RichText { }
+internal class GameItem { internal string identifier; internal GameInventory parentInventory; }
+internal sealed class GameItemElement : GameItem { }
+internal sealed class GameInventory { internal GameItem Parent; internal GameItem GetParentItem() { return Parent; } }
+internal static class EmporiumOption { internal static bool ShowModSourceInTooltip = true; }
+internal static class ModSourceHelper { internal static string GetItemModName(GameItem item) { return "Example"; } }
 
 internal static class LocHelper
 {
@@ -56,6 +62,7 @@ namespace SectionedTooltips
     /// Sections.TitleOf 要的文案入口；离线直接返回 key。
     internal static class SectionedTooltipsMod
     {
+        internal static bool Active = true;
         internal static string L(string key) { return key; }
         internal static void Log(string message) { }
     }
@@ -63,6 +70,39 @@ namespace SectionedTooltips
     internal static class Settings
     {
         internal sealed class Switch { internal bool Value; }
-        internal static Switch Debug;
+        internal static Switch Debug, Enabled, ShowModInfo;
+        internal static bool IsTicket = true;
+        internal static bool On(Switch s) { return s == null || s.Value; }
+    }
+
+    internal static class Fuse
+    {
+        internal const string LayoutKey = "layout";
+        internal static bool IsOpen(string key) { return false; }
+        internal static void Ok(string key) { }
+    }
+    internal static class Dev { internal static bool Dumping; }
+    internal sealed class Frame { internal GameItem Item; }
+    internal static class Capture
+    {
+        internal static int Depth;
+        internal static void Release(Frame frame) { }
+    }
+    internal static partial class Layout
+    {
+        internal static GameItem LastItem;
+        internal static LayoutResult LastResult;
+        internal static void Apply(Frame frame, RichTextBuilder b) { LastItem = frame.Item; }
+    }
+    internal static class SliceAccess
+    {
+        internal static System.Collections.IList Slices(RichTextBuilder b) { return b; }
+        internal static Seg Read(object s) { return (Seg)s; }
+        internal static int Hash(System.Collections.IList list)
+        {
+            int h = 0;
+            foreach (Seg s in list) h = h * 31 + s.Text.GetHashCode();
+            return h;
+        }
     }
 }

@@ -82,6 +82,16 @@ namespace SectionedTooltips
     {
         public string Key;
         public readonly List<Row> Rows = new List<Row>();
+
+        internal Block WithoutContainerHint(string hint)
+        {
+            if (Key != Sections.Container || string.IsNullOrEmpty(hint)) return this;
+            Block kept = new Block { Key = Key };
+            foreach (Row row in Rows)
+                if (row.Segs == null || row.Segs.Count != 1 || row.Cells != null
+                    || row.Segs[0].Color != Palette.LightBlue || row.Segs[0].Text.Trim() != hint) kept.Rows.Add(row);
+            return kept.Rows.Count == Rows.Count ? this : kept;
+        }
     }
 
     /// 在输出行 Line 的第 [Char, Char + Count) 个字符上画一条进度条。
@@ -109,6 +119,55 @@ namespace SectionedTooltips
         public ContentsInfo Contents;
         public int ContentsSignature;
         public LiquidInfo Liquid;
+
+        // 每份基础排版只缓存最近一次追加的视图，不向原分节写行。
+        private LayoutResult sourceView;
+
+        internal LayoutResult WithSource(List<Seg> tail, string name)
+        {
+            if (tail.Count == 0) return this;
+            Block extra = new Block { Key = Sections.Mods };
+            for (int i = 0; i < tail.Count; )
+            {
+                if (!tail[i++].NewLine) return null;
+                List<Seg> line = new List<Seg>();
+                while (i < tail.Count && !tail[i].NewLine) line.Add(tail[i++]);
+                if (line.Count == 0) continue;
+                // 原生来源名由页脚绘制，只略过一次同名的浅蓝斜体行。
+                if (name.Length != 0 && line.Count == 1 && line[0].Italic
+                    && line[0].Color == Palette.LightBlue && line[0].Text.Trim() == name)
+                {
+                    name = "";
+                    continue;
+                }
+                extra.Rows.Add(new Row { Segs = line });
+            }
+            if (extra.Rows.Count == 0) return this;
+            if (sourceView != null && SameRows(sourceView.Blocks[Blocks.Count], extra)) return sourceView;
+            LayoutResult view = (LayoutResult)MemberwiseClone();
+            view.sourceView = null;
+            view.Blocks = new List<Block>(Blocks) { extra };
+            sourceView = view;
+            return view;
+        }
+
+        private static bool SameRows(Block a, Block b)
+        {
+            if (a.Rows.Count != b.Rows.Count) return false;
+            for (int i = 0; i < a.Rows.Count; i++)
+            {
+                List<Seg> left = a.Rows[i].Segs, right = b.Rows[i].Segs;
+                if (left.Count != right.Count) return false;
+                for (int j = 0; j < left.Count; j++)
+                {
+                    Seg x = left[j], y = right[j];
+                    if (x.Text != y.Text || x.Color != y.Color || x.Bold != y.Bold || x.Italic != y.Italic
+                        || x.Underline != y.Underline || x.Strike != y.Strike || x.Background != y.Background
+                        || x.UnderlineColor != y.UnderlineColor || x.StrikeColor != y.StrikeColor) return false;
+                }
+            }
+            return true;
+        }
     }
 
     /// 侧边面板的液位计：液量条的填充和跟在后面的文字。

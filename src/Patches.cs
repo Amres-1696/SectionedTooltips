@@ -105,6 +105,7 @@ namespace SectionedTooltips
             try
             {
                 Layout.Apply(Capture.Top, __result);
+                ItemDrawerTooltip.Basic(__instance, __result);
                 if (timing) Layout.LogSlowFrame(__instance, BasicMs);
                 Fuse.Ok(Fuse.LayoutKey);
             }
@@ -156,8 +157,13 @@ namespace SectionedTooltips
         {
             try
             {
-                ItemDrawerTooltip.Request drawer = __state != null && ReferenceEquals(__state.Text, __result) ? __state : null;
-                Overlay.Note(__instance, __result, drawer);
+                if (Settings.IsTicket)
+                {
+                    // 不能对账时清掉 pending，避免同物品的旧缓存接管替换后的原窗。
+                    ItemDrawerTooltip.Request matched = ItemDrawerTooltip.Match(__state, __instance, __result);
+                    Overlay.Note(__instance, matched == null ? null : __result, matched);
+                }
+                else Overlay.Note(__instance, __result, __state != null && ReferenceEquals(__state.Text, __result) ? __state : null);
             }
             catch { }
         }
@@ -181,7 +187,8 @@ namespace SectionedTooltips
         [HarmonyPriority(Priority.First)]
         private static void Postfix(GameItemElement __instance, RichText __result, bool __runOriginal)
         {
-            if (__runOriginal) ItemDrawerTooltip.NoteOriginal(__instance, __result);
+            try { if (__runOriginal) ItemDrawerTooltip.NoteOriginal(__instance, __result); }
+            catch { }
         }
     }
 
