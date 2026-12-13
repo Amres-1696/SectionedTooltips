@@ -147,16 +147,12 @@ namespace SectionedTooltips
         }
 
         [HarmonyPriority(Priority.Last)]
-        private static void Postfix(GameItemElement __instance, RichText __result, ItemDrawerTooltip.Request __state)
+        private static void Postfix(GameItemElement __instance, RichText __result, ItemDrawerTooltip.Request __state, bool __runOriginal, MethodBase __originalMethod)
         {
             try
             {
                 if (Settings.IsTicket)
-                {
-                    // 不能对账时清掉 pending，避免同物品的旧缓存接管替换后的原窗。
-                    ItemDrawerTooltip.Request matched = ItemDrawerTooltip.Match(__state, __instance, __result);
-                    Overlay.Note(__instance, matched == null ? null : __result, matched);
-                }
+                    Overlay.NoteTicket(__instance, __result, __state, __runOriginal, __originalMethod.Name == "GetTooltipAdvanced");
                 else Overlay.Note(__instance, __result, __state != null && ReferenceEquals(__state.Text, __result) ? __state : null);
             }
             catch { }

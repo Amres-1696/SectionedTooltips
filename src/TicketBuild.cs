@@ -250,7 +250,6 @@ namespace SectionedTooltips
             builtItem = item;
             builtSourceItem = sourceItem;
             builtFull = full;
-            lastBuildFrame = Time.frameCount;
             StartProbe();
 
             Ctx c = new Ctx();

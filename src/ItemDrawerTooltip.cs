@@ -19,7 +19,7 @@ namespace SectionedTooltips
             public Request Previous;
             public Frame StoredFrame;
             public RichTextBuilder StoredBuilder;
-            public LayoutResult Result;
+            public LayoutResult Result, BaseResult;
             public GameItemElement Subject;
             public RichText Text;
         }
@@ -87,7 +87,7 @@ namespace SectionedTooltips
                 r.PrefixHash = SliceAccess.Hash(r.Prefix, forBuild: true);
             }
             r.Subject = subject;
-            r.Result = Layout.LastResult;
+            r.BaseResult = r.Result = Layout.LastResult;
         }
 
         internal static void Arrange(GameItem item, RichTextBuilder builder)

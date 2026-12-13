@@ -87,12 +87,17 @@ namespace SectionedTooltips
             public bool Full;
             /// 订在旁边的装箱单（卡片的子物体），见 TicketPacking；没有为 null。
             public PackSlip Pack;
+
+            public bool Matches(LayoutResult r, GameItemElement item, GameItemElement sourceItem, bool full, Geometry geometry)
+            {
+                return ReferenceEquals(For, r) && ReferenceEquals(Item, item) && ReferenceEquals(SourceItem, sourceItem)
+                    && Full == full && Geometry.Matches(geometry);
+            }
         }
 
         private const int KeptSlips = 8;
         /// 最近显示过的在前；当前这张也在里面。
         private static readonly List<Built> slips = new List<Built>();
-        private static int lastBuildFrame = -10;
         private static CanvasGroup faded;
         private static RectTransform fadedWin;
         private static float originalAlpha;
@@ -134,19 +139,12 @@ namespace SectionedTooltips
                 Hide();
                 return;
             }
-            // 这张排版对应的估价单建失败了，就显示游戏自己的 tooltip，免得每帧都失败。
-            if (ReferenceEquals(r, failedFor) && ReferenceEquals(item, failedItem))
-            {
-                Hide();
-                return;
-            }
             if (box == null || !ReferenceEquals(boxWindow, window))
             {
                 box = Panels.FindBox(win, tmp);
                 boxWindow = window;
             }
-            bool fresh = EnsureRoot(parent, win);
-            bool hidden = fresh || !root.gameObject.activeSelf;
+            EnsureRoot(parent, win);
             // 构建前先激活：TextMeshPro 只给激活状态的文字排版和测量。
             if (!root.gameObject.activeSelf) root.gameObject.SetActive(true);
             SyncRootCanvas(parent);
@@ -156,11 +154,9 @@ namespace SectionedTooltips
             Geometry geometry = MeasureGeometry(tmp, screen);
             if (!Reuse(r, item, sourceItem, full, geometry))
             {
-                if (!BuildNow(sourceItem, hidden))
+                if (!BuildNow(r, item, sourceItem, full, geometry))
                 {
-                    // 等到下一帧再建，期间显示游戏刚生成的当前物品提示。
-                    root.gameObject.SetActive(false);
-                    RestoreFade();
+                    Hide();
                     return;
                 }
                 builtGeometry = geometry;
@@ -208,9 +204,8 @@ namespace SectionedTooltips
             }
         }
 
-        private static bool EnsureRoot(RectTransform parent, RectTransform win)
+        private static void EnsureRoot(RectTransform parent, RectTransform win)
         {
-            bool fresh = false;
             if (root == null || root.parent != parent)
             {
                 if (root != null) UnityEngine.Object.Destroy(root.gameObject);
@@ -242,9 +237,9 @@ namespace SectionedTooltips
                 cachedBadge = null;
                 badgeMissParent = null;
                 badgeMissChildCount = -1;
+                failed = null;
                 slips.Clear(); // 它们的卡片跟着旧根节点一起没了
                 spareTexts.Clear(); // 复用的文字也一样
-                fresh = true;
             }
             SyncRootCanvas(parent);
             // 玩家的缩放设置叠在游戏自己的 UI 缩放上。
@@ -252,7 +247,6 @@ namespace SectionedTooltips
             // 估价单按这个大小构建（Build 用 ScaleFactor 量）；大小改了会加 Settings.Version。
             if (root.localScale != scale) root.localScale = scale;
             if (root.localRotation != Quaternion.identity) root.localRotation = Quaternion.identity;
-            return fresh;
         }
 
         private static void SyncRootCanvas(RectTransform parent)
@@ -401,10 +395,7 @@ namespace SectionedTooltips
         {
             for (int i = 0; i < slips.Count; i++)
             {
-                Built s = slips[i];
-                if (!ReferenceEquals(s.For, r) || !ReferenceEquals(s.Item, item) || !ReferenceEquals(s.SourceItem, sourceItem)
-                    || s.Full != full || !s.Geometry.Matches(geometry)) continue;
-                return i;
+                if (slips[i].Matches(r, item, sourceItem, full, geometry)) return i;
             }
             return -1;
         }
@@ -431,38 +422,46 @@ namespace SectionedTooltips
             return true;
         }
 
-        /// 刚建过单子时，新物品等一帧再建；连续悬停在同一件上时正常更新。
-        private static bool BuildNow(GameItemElement sourceItem, bool hidden)
+        // 连续切物也要当帧建卡，只有相同条件下的失败才阻止重试。
+        private static bool BuildNow(LayoutResult r, GameItemElement item, GameItemElement sourceItem, bool full, Geometry geometry)
         {
-            return hidden || card == null || ReferenceEquals(sourceItem, builtSourceItem)
-                || Time.frameCount - lastBuildFrame > 1;
+            return failed == null || !failed.Matches(r, item, sourceItem, full, geometry);
         }
 
-        /// 上次建失败的排版和物品；见 Show。
-        private static LayoutResult failedFor;
-        private static GameItemElement failedItem;
+        /// 只记最后一次失败的键，不持有卡片。复用不算重建成功。
+        private static Built failed;
 
         /// 构建估价单，失败就把画到一半的丢掉：半张卡片绝不能当成这个物品的成品显示（Show 会一直显示它，而且永远不会销毁）。
         private static void Build(TMP_Text tmp, LayoutResult r, GameItemElement item, GameItemElement sourceItem, bool full, float room, float roomW)
         {
+            RectTransform previous = card;
             try
             {
                 BuildFlow(tmp, r, item, full, room, roomW, sourceItem);
+                failed = null;
                 Fuse.Ok(Fuse.TicketKey);
             }
             catch (Exception e)
             {
-                Drop(card);
+                // 新节点创建之前也可能抛错，此时 card 仍是缓存中的旧卡。
+                if (!ReferenceEquals(card, previous)) Drop(card);
                 card = null;
                 pack = null;
                 builtFor = null;
                 builtItem = null;
                 builtSourceItem = null;
-                failedFor = r;
-                failedItem = item;
-                Fuse.Fail(Fuse.TicketKey, e);
+                RecordFailure(r, item, sourceItem, full, e);
                 throw;
             }
+        }
+
+        private static void RecordFailure(LayoutResult r, GameItemElement item, GameItemElement sourceItem, bool full, Exception e)
+        {
+            Fuse.Fail(Fuse.TicketKey, e);
+            failed = Fuse.IsOpen(Fuse.TicketKey) ? null : new Built
+            {
+                For = r, Item = item, SourceItem = sourceItem, Full = full, Geometry = builtGeometry
+            };
         }
 
         /// 把刚建好的卡片放到已存估价单的最前；丢掉最旧的、旧设置下建的，以及同一物品更早的：排版缓存每个物品只留一份，物品文字一变，旧估价单就再也显示不出来了。

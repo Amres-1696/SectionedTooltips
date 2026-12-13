@@ -5,6 +5,13 @@ using System.Collections.Generic;
 using System.Reflection;
 using SectionedTooltips;
 
+// Overlay reads Unity's frame counter outside the player.
+static class Time
+{
+    public static int frameCount { get { return LifecycleTests.frameCount; } }
+    public static float unscaledTime { get { return LifecycleTests.unscaledTime; } }
+}
+
 class LifecycleTests
 {
     const BindingFlags Private = BindingFlags.NonPublic | BindingFlags.Static;
@@ -91,6 +98,101 @@ class LifecycleTests
         End(state, null);
         Check(a.Text == title && b.Text == desc && Capture.Depth == 0, "copy");
     }
+    static void TicketCache(GameItemElement item, RichText text, RichTextBuilder builder)
+    {
+        var post = typeof(GetItemTooltipPatch).GetMethod("Postfix", Private);
+        var result = typeof(Overlay).GetField("pendingResult", Private);
+        var basis = new LayoutResult { Blocks = new List<Block>() };
+        var view = basis.WithSource(new List<Seg> { new Seg { NewLine = true }, new Seg { Text = "extra" } }, "");
+        var other = (GameItemElement)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(GameItemElement));
+        var clone = typeof(object).GetMethod("MemberwiseClone", BindingFlags.Instance | BindingFlags.NonPublic);
+        var second = (RichText)clone.Invoke(text, null);
+        var advanced = (RichText)clone.Invoke(text, null);
+        var otherBasis = new LayoutResult();
+        foreach (var target in GetItemTooltipPatch.TargetMethods())
+        {
+            var method = target;
+            Action<GameItemElement, RichText, LayoutResult, LayoutResult> seed = (owner, value, layout, display) => {
+                Layout.LastItem = owner;
+                Layout.LastResult = layout;
+                var request = ItemDrawerTooltip.Begin(owner);
+                try
+                {
+                    ItemDrawerTooltip.Basic(owner, builder);
+                    ItemDrawerTooltip.Arrange(owner, builder);
+                    ItemDrawerTooltip.NoteOriginal(owner, value);
+                    request.Result = display; // Simulate the source tail without the live mod registry.
+                    post.Invoke(null, new object[] { owner, value, request, true, method });
+                }
+                finally { ItemDrawerTooltip.End(request); }
+                Check(ReferenceEquals(result.GetValue(null), display), "matched ticket");
+            };
+            Action<GameItemElement, RichText, LayoutResult, LayoutResult, string> hit = (owner, value, layout, expected, label) => {
+                // LateGameTurbo restores these fields and returns the exact cached RichText.
+                Layout.LastItem = owner;
+                Layout.LastResult = layout;
+                var state = ItemDrawerTooltip.Begin(owner);
+                try
+                {
+                    frameCount++;
+                    post.Invoke(null, new object[] { owner, value, state, false, method });
+                    Check(ReferenceEquals(result.GetValue(null), expected), method.Name + " " + label);
+                    if (expected != null)
+                    {
+                        Check((int)typeof(Overlay).GetField("pendingFrame", Private).GetValue(null) == frameCount
+                            && ReferenceEquals(typeof(Overlay).GetField("pendingItem", Private).GetValue(null), owner)
+                            && ReferenceEquals(typeof(Overlay).GetField("pendingSubject", Private).GetValue(null), owner)
+                            && ReferenceEquals(typeof(Overlay).GetField("pendingText", Private).GetValue(null), value), "cached identity");
+                    }
+                }
+                finally { ItemDrawerTooltip.End(state); }
+            };
+            for (int i = 0; i < 4; i++)
+            {
+                frameCount++;
+                var next = (GameItemElement)clone.Invoke(item, null);
+                var layout = new LayoutResult();
+                var value = (RichText)clone.Invoke(text, null);
+                seed(next, value, layout, layout);
+                if (i == 3)
+                {
+                    hit(next, value, layout, layout, "first stationary frame");
+                    hit(next, value, layout, layout, "second stationary frame");
+                }
+            }
+            seed(item, text, basis, view);
+            hit(item, text, basis, view, "repeat");
+            Overlay.Hide();
+            hit(item, text, basis, view, "A-Hide-A");
+            seed(other, second, otherBasis, otherBasis);
+            hit(item, text, basis, view, "A-B-A");
+            hit(other, second, otherBasis, otherBasis, "A-B-A-B");
+            Overlay.Hide();
+            Check(result.GetValue(null) == null, "hide");
+            post.Invoke(null, new object[] { other, second, null, false, method });
+            Check(result.GetValue(null) == null, "missing request");
+            hit(other, second, otherBasis, otherBasis, "B-Hide-B");
+            Check(view.Blocks[0].Rows[0].Segs[0].Text == "extra", "source row");
+            method = typeof(GameItemElement).GetMethod(target.Name == "GetTooltip" ? "GetTooltipAdvanced" : "GetTooltip");
+            hit(item, text, basis, null, "wrong mode");
+            seed(item, advanced, basis, basis);
+            method = target;
+            hit(item, text, basis, view, "return from opposite mode");
+            hit(item, advanced, basis, null, "different mode text");
+            hit(item, (RichText)clone.Invoke(text, null), basis, null, "clone");
+            hit(item, text, otherBasis, null, "different layout");
+            hit(other, text, basis, null, "different item");
+            var invalid = ItemDrawerTooltip.Begin(item);
+            try { post.Invoke(null, new object[] { item, text, invalid, true, method }); }
+            finally { ItemDrawerTooltip.End(invalid); }
+            hit(item, text, basis, null, "unmatched original");
+            seed(item, text, basis, view);
+            Settings.ShowModInfo.Set(!Settings.ShowModInfo.Value);
+            Settings.ShowModInfo.Set(!Settings.ShowModInfo.Value);
+            hit(item, text, basis, null, "version change");
+        }
+    }
+
     static void TicketPrefix()
     {
         var item = (GameItemElement)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(GameItemElement));
@@ -104,6 +206,7 @@ class LifecycleTests
         type.GetField("length", fields).SetValue(slice, 4);
         type.GetField("color", fields).SetValue(slice, RenderHandler.ColorPalette.Gray);
         slices.Add(slice);
+        TicketCache(item, text, builder);
         var request = ItemDrawerTooltip.Begin(item);
         try
         {
