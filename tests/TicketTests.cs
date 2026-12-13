@@ -70,6 +70,73 @@ namespace SectionedTooltips
             return Parts.From(new LayoutResult { Blocks = new List<Block> { block } });
         }
 
+        private static void TestSlipKeys()
+        {
+            var wide = new Geometry { Width = 1280, Height = 720, ScaleX = 1, ScaleY = 1, Size = 16 };
+            var target = new Built { For = new LayoutResult(), Geometry = wide };
+            slips.Add(target);
+            for (int i = 0; i < 2; i++)
+            {
+                if (i == 1) slips.Insert(0, new Built());
+                Func<Geometry, int> find = g => FindSlip(target.For, null, null, false, g);
+                var changed = wide;
+                for (int n = 0; n < 100; n++)
+                {
+                    changed.Width = 1280 + (n % 2 == 0 ? .002f : -.002f);
+                    changed.ScaleY = 1.000001f;
+                    if (find(wide) != i || find(changed) != i) throw new Exception("unstable cache");
+                }
+                changed = wide; changed.Width = 700;
+                if (find(changed) != -1) throw new Exception("900 span in 700");
+                target.Geometry = changed;
+                if (find(wide) != -1 || find(changed) != i) throw new Exception("restore width");
+                target.Geometry = wide;
+                changed = wide; changed.Height = 480;
+                if (find(changed) != -1) throw new Exception("short");
+                target.Geometry = changed;
+                if (find(wide) != -1) throw new Exception("restore height");
+                target.Geometry = wide;
+                changed = wide; changed.Size++;
+                if (find(changed) != -1) throw new Exception("font size");
+                changed = wide; changed.Font = (TMPro.TMP_FontAsset)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(TMPro.TMP_FontAsset));
+                if (find(changed) != -1) throw new Exception("font");
+                changed = wide; changed.TextScale = 1.2f;
+                if (find(changed) != -1) throw new Exception("text scale");
+                changed = wide; changed.ScaleX = .8f;
+                if (find(changed) != -1) throw new Exception("window scale");
+                changed = wide; changed.Version++;
+                if (find(changed) != -1 || FindSlip(target.For, null, null, true, wide) != -1) throw new Exception("version/full");
+            }
+            slips.Clear();
+        }
+
+        private static void TestDraft()
+        {
+            var original = Settings.ShowPriceDetails;
+            try
+            {
+                foreach (bool saved in new[] { false, true })
+                {
+                    Settings.ShowPriceDetails = (ConfigEntry<bool>)Activator.CreateInstance(typeof(ConfigEntry<bool>),
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic, null, new object[] { saved }, null);
+                    Parts real = TestPrice(new Seg { Text = "1478" });
+                    Row cell = Pair("每格", "89.6（806/9格）", Palette.None);
+                    real.Prices.Add(cell);
+                    foreach (bool draft in new[] { !saved, saved })
+                    {
+                        Parts sample = SamplePrices(new SampleLook { Prices = draft }, "1478");
+                        if (sample.Prices.Count != (draft ? 2 : 0) || BigPrice(sample) != "<b>1478</b>"
+                            || ShowPriceRow(sample, cell) != draft) throw new Exception("draft");
+                        foreach (Row row in sample.Prices)
+                            if (!ShowPriceRow(sample, row)) throw new Exception("hidden preview");
+                        if (Settings.ShowPriceDetails.Value != saved || ShowPriceRow(real, cell) != saved
+                            || (PerCellRow(real) != null) != saved) throw new Exception("real price");
+                    }
+                }
+            }
+            finally { Settings.ShowPriceDetails = original; }
+        }
+
         public static void Main()
         {
             Parts p = TestPrice(new Seg { Text = " 12", Color = Palette.Gray }, new Seg { Text = "34" });
@@ -90,6 +157,8 @@ namespace SectionedTooltips
             rich = ValueRich(new List<Seg> { new Seg { Text = "2", Color = Palette.Gray }, new Seg { Text = "3" } });
             if (TextUnits.Plain(rich) != "23" || rich.IndexOf("<color") == rich.LastIndexOf("<color")) throw new Exception("colors");
             Layout.TestContentLists();
+            TestSlipKeys();
+            TestDraft();
             Console.WriteLine("Ticket tests passed");
         }
     }
