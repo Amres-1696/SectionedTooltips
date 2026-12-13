@@ -44,6 +44,7 @@ internal static class HeadlessTests
         TrailingPercents();
         NameNumbers();
         ConditionDedup();
+        SplitSections();
     }
 
     // ---------------------------------------------------------------- 用例
@@ -274,6 +275,28 @@ internal static class HeadlessTests
     }
 
     /// 滤水器标签行挪进状态节后，与物品详情或原版耐久度行重复时只保留正式那一条。
+    private static void SplitSections()
+    {
+        string[] gaps = { Sections.Power, Sections.Liquid, Sections.Machine };
+        var lines = new List<Line>();
+        for (int i = 0; i < 4; i++)
+        {
+            if (i > 0) lines.Add(MakeLine(gaps[i - 1], "gap"));
+            lines.Add(MakeLine(Sections.Mods, "ABCD"[i].ToString()));
+            var blocks = Layout.Group(lines, new RowOptions { Ticket = true });
+            bool ok = blocks.Count == i + 1 && blocks[0].Key == Sections.Mods && blocks[0].Rows.Count == i + 1;
+            for (int j = 0; ok && j <= i; j++)
+                ok = blocks[0].Rows[j].Plain == "ABCD"[j].ToString() && (j == 0 || blocks[j].Key == gaps[j - 1]);
+            Check(ok, "分节按首见顺序合并 " + (i + 1));
+        }
+        var separate = Layout.Group(new List<Line> {
+            MakeLine(Sections.Title, "A"), MakeLine(Sections.Desc, "B"),
+            MakeLine(Sections.Title, "C"), MakeLine(Sections.Desc, "D")
+        }, new RowOptions { Ticket = true });
+        Check(separate.Count == 4 && separate[2].Rows[0].Plain == "C" && separate[3].Rows[0].Plain == "D",
+            "标题描述保留原位");
+    }
+
     private static void ConditionDedup()
     {
         RowOptions zh = new RowOptions();

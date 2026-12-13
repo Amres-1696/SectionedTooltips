@@ -215,55 +215,59 @@ namespace SectionedTooltips
             return null;
         }
 
-        /// 内容物面板已经显示了容器里的东西，所以其他模组加的内容物文字列表要删掉（如“内含 A×2、B、C”）：附加信息、其他两节里点到至少两个条目的行。别处只删写明了是什么、又点到其中一个条目的行（Item Details 的“内含：”、机器面板的标题“输入：A、B”）。
+        /// 只消去 Item Details 的完整清单。量条标题不能证明读数、单位或附注已显示。
         private static void DropContentLists(List<Line> lines, ContentsInfo contents)
         {
             for (int i = lines.Count - 1; i >= 0; i--)
             {
                 Line l = lines[i];
-                if (l.Key == Sections.Title || l.Key == Sections.Desc) continue;
+                if (l.Key != Sections.Mods && l.Key != Sections.Info && l.Key != Sections.Machine) continue;
                 string plain = l.Plain.Trim();
-                bool drop = false;
-                // 至少两个名字：只点到一个更像是在说那件物品（“可用电池：3”）。
-                if (l.Key == Sections.Mods || l.Key == Sections.Info) drop = contents.Entries.Count >= 2 && Names(plain, contents.Entries, 2);
-                // “某种说明：A、B”这样的清单（Item Details 的“内含：”）：说明文字用什么语言都认。
-                if (!drop && TextRules.CaptionList(plain)) drop = Names(plain, contents.Entries, 1);
-                for (int g = 0; g < contents.Groups.Count && !drop; g++)
+                int colon = plain.IndexOf('：');
+                if (colon < 0) colon = plain.IndexOf(':');
+                if (colon <= 0) continue;
+                string caption = plain.Substring(0, colon).TrimEnd();
+                List<ContentEntry> entries = null;
+                if (caption == "内含" || caption == "Contains") entries = contents.Entries;
+                else if (l.Key == Sections.Machine)
                 {
-                    string label = contents.Groups[g].Label;
-                    if (label.Length == 0 || !plain.StartsWith(label, StringComparison.Ordinal)) continue;
-                    string rest = plain.Substring(label.Length).TrimStart();
-                    // Item Details 已经在自己的行里概括过的东西（工具、电池），面板标题下点到其中一个就够。
-                    if (rest.Length > 0 && (rest[0] == '：' || rest[0] == ':')) drop = Names(rest, contents.Groups[g].Entries, 1);
+                    foreach (ContentGroup group in contents.Groups)
+                    {
+                        if (caption != group.Label) continue;
+                        if (entries != null) { entries = null; break; } // 同名隔间无法定位
+                        entries = group.Entries;
+                    }
                 }
-                // 量条已经说过了：Item Details 的“桶装水：6/6升”、“能量电池：电量 55/100”。
-                for (int k = 0; k < contents.Gauges.Count && !drop; k++)
-                    drop = l.Key != Sections.Value && (Captioned(plain, contents.Gauges[k].Name) || Captioned(plain, contents.Gauges[k].RawName));
-                if (drop) lines.RemoveAt(i);
+                if (entries == null || entries.Count == 0) continue;
+                if (l.Segs.Exists(s => s.Bar != null || (s.Text != null && s.Text.IndexOf('<') >= 0))) continue;
+                if (MatchesContentList(plain.Substring(colon + 1), entries)) lines.RemoveAt(i);
             }
         }
 
-        /// text 是否是“name：…”这种形式。
-        private static bool Captioned(string text, string name)
+        // MachineInterior.Names 按名称汇总堆叠，单件省略数量。每个完整条目只能匹配一次。
+        private static bool MatchesContentList(string text, List<ContentEntry> entries)
         {
-            name = name.Trim();
-            if (name.Length < 2 || !text.StartsWith(name, StringComparison.Ordinal)) return false;
-            string rest = text.Substring(name.Length).TrimStart();
-            return rest.Length > 1 && (rest[0] == '：' || rest[0] == ':');
-        }
-
-        /// text 是否点到至少 need 个条目（条目更少时要全部）。
-        private static bool Names(string text, List<ContentEntry> entries, int need)
-        {
-            int kinds = 0, hits = 0;
-            for (int i = 0; i < entries.Count; i++)
+            string[] items = text.Split('、', ',');
+            if (items.Length != entries.Count) return false;
+            for (int i = 0; i < items.Length; i++) items[i] = items[i].Trim();
+            bool[] used = new bool[items.Length];
+            foreach (ContentEntry e in entries)
             {
-                string a = entries[i].Name.Trim(), b = entries[i].RawName.Trim();
-                if (a.Length < 2 && b.Length < 2) continue;
-                kinds++;
-                if ((a.Length >= 2 && text.IndexOf(a, StringComparison.Ordinal) >= 0) || (b.Length >= 2 && text.IndexOf(b, StringComparison.Ordinal) >= 0)) hits++;
+                if (e.Count <= 0) return false;
+                string suffix = e.Count == 1 ? "" : "×" + e.Count;
+                string name = string.IsNullOrEmpty(e.Name) ? null : e.Name + suffix;
+                string raw = string.IsNullOrEmpty(e.RawName) ? null : e.RawName + suffix;
+                int match = -1;
+                for (int i = 0; i < items.Length; i++)
+                {
+                    if (items[i] != name && items[i] != raw) continue;
+                    if (match >= 0 || used[i]) return false;
+                    match = i;
+                }
+                if (match < 0) return false;
+                used[match] = true;
             }
-            return kinds > 0 && hits >= Math.Min(need, kinds);
+            return true;
         }
 
         /// 把液体一节的液量条那一行挪进侧边面板的液位计。
