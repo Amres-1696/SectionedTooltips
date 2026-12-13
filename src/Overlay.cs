@@ -357,6 +357,7 @@ namespace SectionedTooltips
 
         internal static void OnShow(OverlayHandler handler, RichText text)
         {
+            Icons.BeginShow();
             try
             {
                 if (handler == null || text == null || !SectionedTooltipsMod.Active || !Settings.On(Settings.Enabled))
@@ -420,6 +421,18 @@ namespace SectionedTooltips
                     SectionedTooltipsMod.Error("tooltip graphics failed, showing text only: " + e);
                 }
             }
+            finally { Icons.EndShow(); }
+        }
+
+        internal static void ResetIcons()
+        {
+            Hide();
+            Ticket.ResetIcons();
+            Panels.ResetIcons();
+            pool.Clear();
+            rootText = null;
+            if (root != null) UnityEngine.Object.Destroy(root.gameObject);
+            root = null;
         }
 
         internal static void Hide()
@@ -589,11 +602,12 @@ namespace SectionedTooltips
         {
             if (root == null || root.parent != tmp.rectTransform)
             {
-                if (root != null) UnityEngine.Object.Destroy(root.gameObject);
+                if (root != null) { UnityEngine.Object.Destroy(root.gameObject); Icons.Retired(); }
                 pool.Clear();
                 GameObject go = new GameObject("SectionedTooltipsOverlay", typeof(RectTransform));
                 go.layer = tmp.gameObject.layer;
                 root = (RectTransform)go.transform;
+                Icons.Register(root);
                 root.SetParent(tmp.rectTransform, false);
                 // 钉在文字矩形的左上角，也就是 tooltip 文字开始的地方；窗口之后改大小它也不会跑。
                 root.anchorMin = new Vector2(0f, 1f);
@@ -625,6 +639,7 @@ namespace SectionedTooltips
             }
             used++;
             img.gameObject.SetActive(true);
+            if (img.sprite != null) Icons.Changed();
             img.sprite = null;
             img.preserveAspect = false;
             img.type = Image.Type.Simple;

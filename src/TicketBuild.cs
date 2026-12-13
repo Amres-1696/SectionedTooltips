@@ -203,6 +203,7 @@ namespace SectionedTooltips
             }
             Spare(slip);
             UnityEngine.Object.Destroy(slip.gameObject);
+            Icons.Retired();
         }
 
         /// 把 rt 和它各部分上的文字挪到复用池。

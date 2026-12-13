@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.UI;
 using Object = UnityEngine.Object;
 
 namespace SectionedTooltips
@@ -29,12 +30,203 @@ namespace SectionedTooltips
             public int W, H;
         }
 
-        private static readonly Dictionary<int, Trim> trims = new Dictionary<int, Trim>();
-        /// 放大后的副本；做失败的记成 null，不每帧再试。
-        private static readonly Dictionary<long, Sprite> scaled = new Dictionary<long, Sprite>();
+        // 16 MiB 可留 256 张 128² 裁剪；48 MiB 可留 192 张 256² 无 mip 副本。
+        // 小图及失败键另受条目数限制。这里只计 RGBA32 像素，不估算驱动和对象开销。
+        private static readonly Cache<int, Trim> trims = new Cache<int, Trim>(512, 16L << 20);
+        private static readonly Cache<long, Copy> scaled = new Cache<long, Copy>(768, 48L << 20);
+
+        private sealed class Copy
+        {
+            public Sprite Sprite;
+            public Texture2D Texture;
+        }
+
+        private sealed class Cache<K, V> where V : class
+        {
+            private sealed class Entry
+            {
+                public K Key;
+                public V Value;
+                public long Bytes;
+            }
+
+            private readonly Dictionary<K, LinkedListNode<Entry>> map = new Dictionary<K, LinkedListNode<Entry>>();
+            private readonly LinkedList<Entry> failed = new LinkedList<Entry>(), live = new LinkedList<Entry>();
+            private readonly int limit;
+            private readonly long budget;
+            private long bytes;
+
+            public Cache(int count, long size) { limit = count; budget = size; }
+            public bool Over { get { return map.Count > limit || bytes > budget; } }
+
+            public bool Get(K key, out V value)
+            {
+                LinkedListNode<Entry> node;
+                value = null;
+                if (!map.TryGetValue(key, out node)) return false;
+                value = node.Value.Value;
+                LinkedList<Entry> list = node.List;
+                if (node != list.Last) { list.Remove(node); list.AddLast(node); }
+                return true;
+            }
+
+            public void Put(K key, V value, long size)
+            {
+                LinkedListNode<Entry> node;
+                // Prepare 先占失败位，Finish 成功再转入正常队列。
+                if (map.TryGetValue(key, out node))
+                {
+                    bytes -= node.Value.Bytes;
+                    node.List.Remove(node);
+                }
+                else
+                {
+                    node = new LinkedListNode<Entry>(new Entry { Key = key });
+                    map.Add(key, node);
+                }
+                node.Value.Value = value;
+                node.Value.Bytes = size;
+                (value == null ? failed : live).AddLast(node);
+                bytes += size;
+            }
+
+            private void Remove(LinkedListNode<Entry> node)
+            {
+                bytes -= node.Value.Bytes;
+                map.Remove(node.Value.Key);
+                node.List.Remove(node);
+            }
+
+            public void Collect(bool clear, Func<V, bool> release)
+            {
+                // 失败键只占条目。超限的维度留 1/8 余量，避免接下来每添一图都检查 UI。
+                int count = clear ? 0 : limit;
+                long size = clear ? 0 : budget;
+                while (failed.First != null && map.Count > count) Remove(failed.First);
+                if (map.Count > count) count -= count / 8;
+                if (bytes > size) size -= size / 8;
+                var node = live.First;
+                while (node != null && (map.Count > count || bytes > size))
+                {
+                    var next = node.Next;
+                    if (release == null || release(node.Value.Value)) Remove(node);
+                    node = next;
+                }
+            }
+        }
+
+        // 三种 UI 都在挂图前登记根。旧根即使已交给 Destroy，也要一直检查到 Unity 确认销毁。
+        private static readonly List<Transform> roots = new List<Transform>();
+        private static readonly List<Image> images = new List<Image>();
+        private static readonly HashSet<Sprite> owned = new HashSet<Sprite>();
+        private static readonly HashSet<Sprite> displayed = new HashSet<Sprite>();
+        private static readonly HashSet<Texture2D> held = new HashSet<Texture2D>();
+        private static int depth;
+        private static bool dirty, disabling, scanned, collecting;
+        private static int retiredFrame = -1;
+
+        internal static void Register(Transform root)
+        {
+            PruneRoots();
+            roots.Add(root);
+            dirty = true;
+        }
+
+        private static void PruneRoots()
+        {
+            for (int i = roots.Count - 1; i >= 0; i--)
+                if (roots[i] == null) roots.RemoveAt(i);
+        }
+
+        internal static void Retired()
+        {
+            int frame = Time.frameCount;
+            if (retiredFrame >= 0 && retiredFrame != frame) dirty = true;
+            retiredFrame = frame;
+        }
+
+        internal static void Changed() { dirty = true; }
+        internal static void BeginShow()
+        {
+            // UI 回调若在清理期间重入，已有的引用快照不再可信。
+            if (collecting) dirty = true;
+            depth++;
+        }
+
+        internal static void Disable()
+        {
+            disabling = true;
+            if (depth == 0) Collect();
+        }
+
+        internal static void EndShow()
+        {
+            if (--depth == 0) Collect();
+        }
+
+        private static void Collect()
+        {
+            // 仅在最外层 UI 调用结束时检查，Fit 到赋值、嵌套显示及分栏重试期间不淘汰。
+            bool checkCopies = disabling || dirty || (retiredFrame >= 0 && retiredFrame != Time.frameCount);
+            if (!checkCopies && !trims.Over) return;
+            depth++;
+            collecting = true;
+            try
+            {
+                dirty = false;
+                if (retiredFrame >= 0 && retiredFrame != Time.frameCount) retiredFrame = -1;
+                if (disabling) Overlay.ResetIcons();
+                trims.Collect(disabling, null);
+                if (disabling || (checkCopies && scaled.Over)) scaled.Collect(disabling, Release);
+            }
+            catch (Exception e)
+            {
+                SectionedTooltipsMod.Log("图标清理未完成，保留未确认的副本：" + e.Message);
+            }
+            finally
+            {
+                collecting = disabling = scanned = false;
+                displayed.Clear();
+                images.Clear();
+                held.Clear();
+                depth--;
+            }
+        }
+
+        private static bool Release(Copy copy)
+        {
+            if (!scanned)
+            {
+                PruneRoots();
+                foreach (Transform root in roots)
+                {
+                    images.Clear();
+                    root.GetComponentsInChildren<Image>(true, images);
+                    foreach (Image image in images)
+                    {
+                        if (image == null) continue;
+                        if (disabling)
+                        {
+                            if (owned.Contains(image.sprite)) image.sprite = null;
+                            if (owned.Contains(image.overrideSprite)) image.overrideSprite = null;
+                        }
+                        Sprite sprite = image.sprite, over = image.overrideSprite;
+                        if (sprite != null && displayed.Add(sprite)) held.Add(sprite.texture);
+                        if (over != null && displayed.Add(over)) held.Add(over.texture);
+                    }
+                }
+                scanned = true;
+            }
+            if (dirty || displayed.Contains(copy.Sprite) || held.Contains(copy.Texture)) return false;
+            if (copy.Sprite != null) Object.Destroy(copy.Sprite);
+            if (copy.Texture != null) Object.Destroy(copy.Texture);
+            owned.Remove(copy.Sprite);
+            return true;
+        }
+
         private static readonly List<Pending> pending = new List<Pending>();
         private static readonly List<Sprite> one = new List<Sprite>(1);
-        /// 放大后的边最多多少像素。副本一直留着（还存着的估价单可能在用），所以限住每张的大小：几百种物品全看一遍也只有几十 MB。
+        /// 限制放大倍率，不缩小已经超过上限的原图。
         private const int MaxSide = 256;
         /// 整数倍比实际可放的小不到这么多时，就用整数倍（每个像素一样大，最清楚）。
         private const float IntegerShare = 0.9f;
@@ -102,8 +294,9 @@ namespace SectionedTooltips
                 for (int i = 0; i < sprites.Count; i++)
                 {
                     Sprite s = sprites[i];
-                    if (s == null || trims.ContainsKey(s.GetInstanceID())) continue;
-                    trims[s.GetInstanceID()] = null; // 同一批里重复的只读一次；读失败也就留着 null
+                    Trim cached;
+                    if (s == null || trims.Get(s.GetInstanceID(), out cached)) continue;
+                    trims.Put(s.GetInstanceID(), null, 0); // 同一批里重复的只读一次；读失败也就留着 null
                     try { Begin(s); }
                     catch (Exception e) { SectionedTooltipsMod.Log("读图标 " + s.name + " 失败，照原图画：" + e.Message); }
                 }
@@ -139,12 +332,12 @@ namespace SectionedTooltips
         private static Trim TrimOf(Sprite sprite)
         {
             Trim t;
-            if (trims.TryGetValue(sprite.GetInstanceID(), out t)) return t;
+            if (trims.Get(sprite.GetInstanceID(), out t)) return t;
             one.Clear();
             one.Add(sprite);
             Prepare(one);
             one.Clear();
-            trims.TryGetValue(sprite.GetInstanceID(), out t);
+            trims.Get(sprite.GetInstanceID(), out t);
             return t;
         }
 
@@ -218,7 +411,7 @@ namespace SectionedTooltips
             for (int y = 0; y < t.H; y++)
                 Array.Copy(all, (minY + y) * w + minX, t.Pixels, y * t.W, t.W);
             Bleed(t);
-            trims[p.Sprite.GetInstanceID()] = t;
+            trims.Put(p.Sprite.GetInstanceID(), t, 4L * t.Pixels.LongLength);
             if (Settings.Debug != null && Settings.Debug.Value)
                 SectionedTooltipsMod.Log(string.Format("[icon] {0} {1}x{2} -> {3}x{4}", p.Sprite.name, w, h, t.W, t.H));
         }
@@ -250,16 +443,27 @@ namespace SectionedTooltips
         private static Sprite Scaled(Sprite sprite, Trim t, int n, bool point)
         {
             long key = ((long)sprite.GetInstanceID() << 12) | ((long)n << 1) | (point ? 1L : 0L);
-            Sprite s;
-            if (scaled.TryGetValue(key, out s)) return s;
-            s = null;
-            try { s = Make(sprite, t, n, point); }
-            catch (Exception e) { SectionedTooltipsMod.Log("放大图标 " + sprite.name + " 失败，照原图画：" + e.Message); }
-            scaled[key] = s;
-            return s;
+            Copy copy;
+            if (!scaled.Get(key, out copy))
+            {
+                dirty = true;
+                copy = new Copy();
+                long bytes = 0;
+                try { bytes = Make(sprite, t, n, point, copy); }
+                catch (Exception e)
+                {
+                    if (copy.Sprite != null) Object.Destroy(copy.Sprite);
+                    if (copy.Texture != null) Object.Destroy(copy.Texture);
+                    copy = null;
+                    SectionedTooltipsMod.Log("放大图标 " + sprite.name + " 失败，照原图画：" + e.Message);
+                }
+                scaled.Put(key, copy, bytes);
+                if (copy != null) owned.Add(copy.Sprite);
+            }
+            return copy == null ? null : copy.Sprite;
         }
 
-        private static Sprite Make(Sprite sprite, Trim t, int n, bool point)
+        private static long Make(Sprite sprite, Trim t, int n, bool point, Copy copy)
         {
             int w = t.W * n, h = t.H * n;
             Color32[] big = t.Pixels;
@@ -274,15 +478,22 @@ namespace SectionedTooltips
             }
             // 只有比原图还小时才要 mipmap（缩得多也不会跳着取像素）；放大的副本缩小不到一半，带了反而会挑小一级、整张发糊。
             bool mips = !point && n == 1;
-            Texture2D tex = new Texture2D(w, h, TextureFormat.RGBA32, mips);
+            Texture2D tex = copy.Texture = new Texture2D(w, h, TextureFormat.RGBA32, mips);
             tex.name = "SectionedTooltips icon " + sprite.name;
             tex.filterMode = point ? FilterMode.Point : FilterMode.Bilinear;
             tex.wrapMode = TextureWrapMode.Clamp;
             tex.SetPixels32(big);
             tex.Apply(mips, true);
-            Sprite s = Sprite.Create(tex, new Rect(0f, 0f, w, h), new Vector2(0.5f, 0.5f), 100f, 0, SpriteMeshType.FullRect);
+            Sprite s = copy.Sprite = Sprite.Create(tex, new Rect(0f, 0f, w, h), new Vector2(0.5f, 0.5f), 100f, 0, SpriteMeshType.FullRect);
             s.name = tex.name;
-            return s;
+            long bytes = 4L * w * h;
+            while (mips && (w > 1 || h > 1))
+            {
+                w = Math.Max(1, w / 2);
+                h = Math.Max(1, h / 2);
+                bytes += 4L * w * h;
+            }
+            return bytes;
         }
     }
 }
