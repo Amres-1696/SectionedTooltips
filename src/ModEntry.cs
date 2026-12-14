@@ -71,7 +71,7 @@ namespace SectionedTooltips
             Expand.ResetToggle();
             Compat.Unregister();
             // 之后加载器会立刻卸载我们的 patch，所以现在不隐藏的话，估价单不会消失，淡出的原版窗口也回不来。
-            try { Overlay.Hide(); }
+            try { Icons.Disable(); }
             catch (Exception e) { Error("hiding on disable failed: " + e.Message); }
         }
 

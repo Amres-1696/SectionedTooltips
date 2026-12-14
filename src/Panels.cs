@@ -59,16 +59,25 @@ namespace SectionedTooltips
             if (root != null && root.gameObject.activeSelf) root.gameObject.SetActive(false);
         }
 
+        internal static void ResetIcons()
+        {
+            builtFor = null;
+            builtItem = null;
+            if (root != null) UnityEngine.Object.Destroy(root.gameObject);
+            root = null;
+        }
+
         private static bool EnsureRoot(RectTransform parent, RectTransform win)
         {
             bool fresh = false;
             if (root == null || root.parent != parent)
             {
-                if (root != null) UnityEngine.Object.Destroy(root.gameObject);
+                if (root != null) { UnityEngine.Object.Destroy(root.gameObject); Icons.Retired(); }
                 // 独立 Canvas（overrideSorting，不挂 GraphicRaycaster）：避免每帧和 tooltipWindow.ToFront(true) 互抢 sibling 重建父 Canvas。
                 GameObject go = new GameObject("SectionedTooltipsPanels", typeof(RectTransform), typeof(Canvas), typeof(CanvasGroup));
                 go.layer = win.gameObject.layer;
                 root = (RectTransform)go.transform;
+                Icons.Register(root);
                 root.SetParent(parent, false);
                 root.anchorMin = new Vector2(0.5f, 0.5f);
                 root.anchorMax = new Vector2(0.5f, 0.5f);
@@ -124,6 +133,7 @@ namespace SectionedTooltips
 
         private static void Build(RectTransform win, TMP_Text tmp, LayoutResult r, GameItemElement item)
         {
+            if (root.childCount > 0) Icons.Retired();
             for (int i = root.childCount - 1; i >= 0; i--) UnityEngine.Object.Destroy(root.GetChild(i).gameObject);
             // 全部建完才标记完成：建到一半失败的面板会被重建，不会留着。
             builtFor = null;

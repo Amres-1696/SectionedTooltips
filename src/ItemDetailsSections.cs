@@ -341,7 +341,9 @@ namespace SectionedTooltips
             CultureInfo culture = PurityCulture();
             string suffix = string.Format(culture, " ({0:0.00}% → {1:0.00}%)",
                 forecast.Before / 100.0, forecast.After / 100.0);
-            target.Segs.Add(target.Segs[target.Segs.Count - 1].With(suffix));
+            Seg change = target.Segs[target.Segs.Count - 1].With(suffix);
+            change.PurityChange = true;
+            target.Segs.Add(change);
             target.Plain += suffix;
         }
 

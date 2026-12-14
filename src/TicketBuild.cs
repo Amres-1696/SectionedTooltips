@@ -203,6 +203,7 @@ namespace SectionedTooltips
             }
             Spare(slip);
             UnityEngine.Object.Destroy(slip.gameObject);
+            Icons.Retired();
         }
 
         /// 把 rt 和它各部分上的文字挪到复用池。
@@ -573,6 +574,9 @@ namespace SectionedTooltips
                 if (kv.Value != null)
                     w = Mathf.Max(w, Mathf.Min(ValueX(c) + BarW(c) + c.Gap + kv.Value.Width + c.Pad, numMax));
             }
+            foreach (TabLayout tab in c.Tabs.Values)
+                if (tab != null && tab.TraitHeader != null)
+                    w = Mathf.Max(w, Mathf.Min(LabelX(c) + tab.Width + c.Pad, numMax));
             float widest = Mathf.Round(c.M.Line * NameMaxLines);
 
             // 长名字会把单子撑宽，比正文允许的更宽，而不是折成两行。偏移和 Title 一样，多一个像素，免得取整把最后一个字挤出去。

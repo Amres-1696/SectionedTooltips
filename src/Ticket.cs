@@ -178,6 +178,19 @@ namespace SectionedTooltips
             RestoreFade();
         }
 
+        internal static void ResetIcons()
+        {
+            slips.Clear();
+            spareTexts.Clear();
+            failed = null;
+            card = null;
+            pack = lastPack = null;
+            builtFor = null;
+            builtItem = builtSourceItem = null;
+            if (root != null) UnityEngine.Object.Destroy(root.gameObject);
+            root = null;
+        }
+
         private static void RestoreFade()
         {
             // 其他模组如果刚改过透明度，保留它的新值。
@@ -208,12 +221,13 @@ namespace SectionedTooltips
         {
             if (root == null || root.parent != parent)
             {
-                if (root != null) UnityEngine.Object.Destroy(root.gameObject);
+                if (root != null) { UnityEngine.Object.Destroy(root.gameObject); Icons.Retired(); }
                 // 独立 Canvas（overrideSorting，不挂 GraphicRaycaster）：叠在原版 tooltip 之上，
                 // 不再每帧和 tooltipWindow.ToFront(true) 互抢 sibling 导致整张父 Canvas 重建。
                 GameObject go = new GameObject("SectionedTooltipsTicket", typeof(RectTransform), typeof(Canvas), typeof(CanvasGroup));
                 go.layer = win.gameObject.layer;
                 root = (RectTransform)go.transform;
+                Icons.Register(root);
                 root.SetParent(parent, false);
                 root.anchorMin = new Vector2(0.5f, 0.5f);
                 root.anchorMax = new Vector2(0.5f, 0.5f);

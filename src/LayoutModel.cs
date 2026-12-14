@@ -15,6 +15,7 @@ namespace SectionedTooltips
 
         /// 这一段是游戏用 AddProgressBar 画的进度条时设置。
         public BarMark Bar;
+        public bool PurityChange;
 
         public Seg With(string text)
         {
@@ -76,6 +77,7 @@ namespace SectionedTooltips
         public bool Wide;
         /// 来自标签行并挪进了状态节（如“[标签] 耐久度 400/400”）；状态节里已有同类耐久度行时用于去重。
         public bool FromLabel;
+        public bool EffectBullet; // 机器和模组的效果列表，保留拆行前的项目符号信息。
     }
 
     internal sealed class Block
