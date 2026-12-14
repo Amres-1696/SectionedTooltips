@@ -157,9 +157,19 @@ namespace SectionedTooltips
                     layerSetters = new MethodInfo[names.Length];
                     for (int i = 0; i < names.Length; i++) layerSetters[i] = AccessTools.PropertySetter(typeof(RichText), names[i]);
                 }
-                string[] now = { t.richTextForeground, t.richTextBackground, t.richTextUnderline, t.richTextStrikethrough };
+                // 写入前先保存四层文本的快照，避免 setter 重入时改动尚未处理的层。
+                string fg = t.richTextForeground, bg = t.richTextBackground;
+                string underline = t.richTextUnderline, strike = t.richTextStrikethrough;
+                object[] args = null;
                 for (int i = 0; i < layerSetters.Length; i++)
-                    if (layerSetters[i] != null) layerSetters[i].Invoke(t, new object[] { Even(now[i]) });
+                {
+                    MethodInfo setter = layerSetters[i];
+                    if (setter == null) continue;
+                    string text = i == 0 ? fg : i == 1 ? bg : i == 2 ? underline : strike;
+                    if (args == null) args = new object[1];
+                    args[0] = Even(text);
+                    setter.Invoke(t, args);
+                }
             }
             catch { }
         }
@@ -308,12 +318,24 @@ namespace SectionedTooltips
 
         private const string NoParse = "<noparse>", NoParseEnd = "</noparse>";
 
+        // 仅缓存偏移起始标签，不复用全文，确保 AlignLayers 仍按原逻辑重新测量对齐。
+        [ThreadStatic] private static float lastLift;
+        [ThreadStatic] private static string lastLiftOpen;
+
         private static string LiftBoxes(string s)
         {
             int first = -1;
             for (int i = 0; i < s.Length; i++) if (IsBox(s[i])) { first = i; break; }
             if (first < 0) return s;
-            string open = LiftOpen + boxLift.ToString("0.###", CultureInfo.InvariantCulture) + "em>";
+            float lift = boxLift;
+            string open = lastLiftOpen;
+            if (open == null || lift != lastLift || lift == 0f)
+            {
+                // 正零和负零比较相等，格式化结果却可能不同，因此零值每次都重新生成标签。
+                open = LiftOpen + lift.ToString("0.###", CultureInfo.InvariantCulture) + "em>";
+                lastLift = lift;
+                lastLiftOpen = open;
+            }
             StringBuilder sb = new StringBuilder(s.Length + 64);
             sb.Append(s, 0, first);
             for (int i = first; i < s.Length; )
