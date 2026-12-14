@@ -246,6 +246,7 @@ namespace SectionedTooltips
                 Row row = item.Row;
                 // 单子太高时每行另起一块，可以断到下一栏；小标题和它管着的行不拆开。
                 if (item.Break) Split(c, y);
+                if ((plant || (row != null && row.EffectBullet)) && PercentGroup(c, plan, ref i, ref y, plant, strip)) continue;
                 string label = item.Label != null ? InkRich(item.Label.Label, InkSoft) : "";
                 switch (item.Kind)
                 {
@@ -391,7 +392,7 @@ namespace SectionedTooltips
                     h = Mathf.Max(h, ny - y + nh);
                 }
             }
-            else h = Mathf.Max(h, GridText(c, PairValue(value, reading), size, x, y, right));
+            else h = Mathf.Max(h, GridText(c, PairValue(value, reading, c, right - x), size, x, y, right));
             return y + h + RowGap(c);
         }
 
@@ -563,8 +564,16 @@ namespace SectionedTooltips
             return true;
         }
 
-        private static string PairValue(List<Seg> value, Row reading)
+        private static string PairValue(List<Seg> value, Row reading, Ctx c = null, float room = 0f)
         {
+            // 只认 AddPurification 追加的段，不按语言、箭头或括号猜测。
+            if (reading == null && value.Count > 1 && value[value.Count - 1].PurityChange)
+            {
+                string main = Tint(TextUnits.Plain(value.GetRange(0, value.Count - 1)).Trim(), Ink);
+                string change = Tint(value[value.Count - 1].Text.Trim(' ', '(', ')'), Ink);
+                string both = main + "  " + change;
+                return c != null && c.Measure(both, RowSize(c)) > room ? main + "\n" + change : both;
+            }
             string text = ValueRich(value);
             if (reading != null) text = Tint(TextUnits.Plain(reading.Segs).Trim(), Ink) + "  " + text;
             return text;
@@ -579,7 +588,17 @@ namespace SectionedTooltips
             if (bar != null && reading == null) value = Unparen(value);
             NumCols nums = bar != null && reading == null ? NumColsOf(c, bl) : null;
             if (nums != null && NumCells(value) != null) return BarW(c) + c.Gap + nums.Width;
-            float w = (bar != null ? BarW(c) + c.Gap : 0f) + c.Measure(PairValue(value, reading), RowSize(c));
+            string text = PairValue(value, reading);
+            float w = (bar != null ? BarW(c) + c.Gap : 0f) + c.Measure(text, RowSize(c));
+            // 彩色基因的长说明允许折行。只限制测宽贡献，备注另算，绘制仍使用完整原文。
+            Color hue;
+            if (bl.Key == Sections.Plant && bar == null && reading == null && TraitHue(row, out hue))
+            {
+                bool percent = PercentHead.IsMatch(TextUnits.Plain(text));
+                float chars = TextUnits.CjkLocale ? (percent ? 10f : 9f) : 14f;
+                w = Mathf.Min(w, RowSize(c) * chars);
+                if (percent) w += 3f * c.U;
+            }
             if (note.Length > 0) w += 2f * c.Gap + c.Measure(Small(note, InkSoft), RowSize(c));
             return w;
         }
@@ -771,6 +790,8 @@ namespace SectionedTooltips
             private readonly bool[] right;
             private readonly float width;
 
+            internal Row TraitHeader;
+
             internal TabLayout(float[] columns, bool[] right, float gap, float size)
             {
                 Size = size;
@@ -804,8 +825,64 @@ namespace SectionedTooltips
             }
         }
 
+        private static float TraitCells(Ctx c, Row row, TabLayout tab, float x, float y)
+        {
+            float room = c.W - c.Pad - x;
+            // 窄卡将每条性状分成两组，表头和数据用相同的列界。
+            int step = tab.Width <= room ? 4 : 2;
+            float split = Mathf.Round((room - 2f * c.Gap) * 0.47f);
+            for (int i = 0; i < 4; i += step)
+            {
+                float h = LineH(c);
+                for (int k = i; k < i + step; k++)
+                {
+                    string rich = ValueInks(row.Cells[k]);
+                    float left = step == 4 ? tab.CellStart(k, 4) : k == i ? 0f : split + 2f * c.Gap;
+                    float end = step == 4 ? tab.CellEnd(k, 4) : k == i ? split : room;
+                    if (k > 0) left = Mathf.Max(left, end - c.Measure(rich, tab.Size));
+                    h = Mathf.Max(h, GridText(c, rich, tab.Size, x + left, y, x + end));
+                }
+                y += h + RowGap(c);
+            }
+            if (row == tab.TraitHeader)
+            {
+                y += c.U;
+                Solid(c, PaperEdge, x, y, room, c.U);
+                y += c.Gap;
+            }
+            else if (step == 2) y += c.Gap;
+            return y;
+        }
+
         /// 两列之间的间距：全角空格在游戏的 tooltip 里本来就比半角格宽。
         private const float TabGapFactor = 1.5f;
+
+        // Item Details 的养殖表保留原来的四格及其分段颜色。
+        private static Row TraitTable(Block bl)
+        {
+            if (bl.Key != Sections.Husbandry) return null;
+            Row header = null;
+            bool data = false;
+            foreach (Row row in bl.Rows)
+            {
+                List<List<Seg>> cells = row.Cells;
+                if (cells == null) continue;
+                if (cells.Count != 4) return null;
+                if (header == null)
+                {
+                    string name = TextUnits.Plain(cells[2]).Trim();
+                    if (name != "等位基因" && !name.Equals("Alleles", StringComparison.OrdinalIgnoreCase)) return null;
+                    header = row;
+                }
+                else
+                {
+                    if (!TextRules.StartsWithNumber(TextUnits.Plain(cells[1]).Trim()) ||
+                        !TextUnits.Plain(cells[2]).Contains("/") || !TextUnits.Plain(cells[3]).Contains("/")) return null;
+                    data = true;
+                }
+            }
+            return data ? header : null;
+        }
 
         /// <summary>本节制表位行的列几何；本节没有多列行时返回 null。一次构建里只算一次。</summary>
         private static TabLayout TabLayoutOf(Ctx c, Block bl)
@@ -842,7 +919,10 @@ namespace SectionedTooltips
                     if (!TextRules.StartsWithNumber(TextUnits.Plain(cells[k]).Trim())) right[column] = false;
                 }
             }
-            TabLayout tab = new TabLayout(w, right, Mathf.Round(c.Gap * TabGapFactor), size);
+            Row header = count == 4 ? TraitTable(bl) : null;
+            if (header != null) right[1] = right[2] = right[3] = true;
+            TabLayout tab = new TabLayout(w, right, Mathf.Round(c.Gap * (header == null ? TabGapFactor : 2.5f)), size);
+            tab.TraitHeader = header;
             c.Tabs[bl] = tab;
             return tab;
         }
@@ -857,6 +937,7 @@ namespace SectionedTooltips
             int n = row.Cells.Count;
             float numGap;
             if (nums != null && LiquidCellsFit(c, row, nums, x, out numGap)) return LiquidCells(c, row, nums, numGap, x, y);
+            if (tab.TraitHeader != null) return TraitCells(c, row, tab, x, y);
             if (tab.Width > c.W - c.Pad - x)
             {
                 // 卡片有宽度上限。按单元格重组文字，让旧式 <pos> 也能在卡片内自然折行。
@@ -1007,17 +1088,12 @@ namespace SectionedTooltips
 
         // ---------------------------------------------------------------- 模组效果
 
-        // 游戏给模组效果用的颜色，按游戏各语言里的效果名判断。
-        private static readonly Color32 EfficiencyHue = new Color32(76, 140, 52, 255);
-        private static readonly Color32 PerformanceHue = new Color32(128, 88, 176, 255);
-        private static readonly Color32 QualityHue = new Color32(48, 112, 184, 255);
-
-        private static Color EffectHue(string name)
+        // 效果只看主百分比，正负零都用中性墨。种子仍按游戏标出的好坏判色。
+        private static Color EffectHue(string percent)
         {
-            string n = name.ToLowerInvariant();
-            if (n.Contains("效率") || n.Contains("effic")) return EfficiencyHue;
-            if (n.Contains("性能") || n.Contains("perform")) return PerformanceHue;
-            if (n.Contains("质量") || n.Contains("quality")) return QualityHue;
+            for (int i = 0; i < percent.Length; i++)
+                if (percent[i] >= '1' && percent[i] <= '9')
+                    return percent[0] == '-' || percent[0] == '−' ? BadHue : GoodHue;
             return InkSoft;
         }
 
@@ -1037,11 +1113,142 @@ namespace SectionedTooltips
             text.a = 1f;
         }
 
+        // 只处理原有的彩色特性或效果列表。量条、普通读数、句子里的百分比沿用原来的行。
+        private static readonly System.Text.RegularExpressions.Regex PercentHead = new System.Text.RegularExpressions.Regex(
+            @"^\s*(?:(?<name>[\p{L}][\p{L}\p{M}\d '’·-]{0,31}?)[\s:：]+)?(?<number>[+−-]?\d+(?:[.,]\d+)?[ \u00a0]*[%％])(?=$|[\s(（])");
+
+        // 仅彩色种子特性允许短属性后的独立数值，整行匹配以排除说明和单位。
+        private static readonly System.Text.RegularExpressions.Regex TraitNumber = new System.Text.RegularExpressions.Regex(
+            @"^\s*(?<name>[\p{L}][\p{L}\p{M} '’·-]{0,15}?)[\s:：]+(?<number>[+−-]?\d+(?:[.,]\d+)?)[。.]?\s*$");
+
+        private sealed class PercentChip
+        {
+            public string Name, Number, Detail, Note;
+            public Color Wash;
+            public float NameWidth, NumberWidth, Right;
+        }
+
+        // 按可见字符切分，保留配对的 TMP 样式标签，避免误把 <size=85%> 当作读数。
+        private static string StyledPart(string rich, int start, int end)
+        {
+            StringBuilder part = new StringBuilder();
+            int pos = 0;
+            for (int i = 0; i < rich.Length; i++)
+            {
+                int close = rich[i] == '<' ? rich.IndexOf('>', i) : -1;
+                if (close >= 0) { part.Append(rich, i, close - i + 1); i = close; }
+                else { if (pos >= start && pos < end) part.Append(rich[i]); pos++; }
+            }
+            return part.ToString();
+        }
+
+        private static PercentChip PercentOf(Ctx c, PlanItem item, bool plant, bool strip)
+        {
+            Row row = item.Row;
+            bool pair = item.Kind == ItemKind.Pair;
+            if (row == null || (!pair && item.Kind != ItemKind.Text) || item.Reading != null) return null;
+            Color hue = Color.clear;
+            if (plant ? !pair || !TraitHue(row, out hue) : !row.EffectBullet) return null;
+            List<Seg> segs = pair ? row.Value : row.Segs;
+            if (BarOf(segs) != null) return null;
+            string rich = pair ? ValueRich(segs) : Remark(segs);
+            if (rich.IndexOf(Block) >= 0 || rich.IndexOf("<sprite", StringComparison.OrdinalIgnoreCase) >= 0) return null;
+            string plain = TextUnits.Plain(rich);
+            var match = PercentHead.Match(plain);
+            if (plant && !match.Success) match = TraitNumber.Match(plain);
+            if (!match.Success) return null;
+            var attr = match.Groups["name"];
+            var num = match.Groups["number"];
+            if ((!pair && !attr.Success) || (pair && !plant && attr.Success)) return null;
+            float size = RowSize(c);
+            string note = "";
+            string label = pair ? PairLabel(c, row, strip, out note) : "";
+            if (pair && c.Measure(label, size) > c.LabelCol + 1f) return null;
+            PercentChip chip = new PercentChip();
+            Color ink;
+            if (!plant) hue = EffectHue(num.Value);
+            Wash(hue, out chip.Wash, out ink);
+            chip.Name = Tint(pair ? TextUnits.Plain(label) : attr.Value.TrimEnd(), ink);
+            // 种子的第二块只放属性和紧随的读数，分隔用的冒号不再显示。
+            string prefix = plant && attr.Success ? attr.Value.TrimEnd() + " " : "";
+            chip.Number = Tint(prefix + num.Value, ink);
+            int next = match.Length;
+            while (next < plain.Length && char.IsWhiteSpace(plain[next])) next++;
+            chip.Detail = next == plain.Length ? "" : StyledPart(rich, next, plain.Length);
+            chip.Note = note.Length == 0 ? "" : Small(note, InkSoft);
+            chip.Right = c.W - c.Pad - (note.Length == 0 ? 0f : c.Measure(chip.Note, size) + 2f * c.Gap);
+            chip.NameWidth = c.Measure(chip.Name, size);
+            chip.NumberWidth = c.Measure(chip.Number, size);
+            return chip;
+        }
+
+        // 相邻标签只共享本组的自然宽度。特长的名称或数字独占一组，不撑宽邻行。
+        private static bool PercentGroup(Ctx c, SectionPlan plan, ref int i, ref float y, bool plant, bool strip)
+        {
+            PlanItem first = plan.Items[i];
+            float x = first.AtValue ? ValueX(c) : LabelX(c), size = RowSize(c), px = 3f * c.U;
+            // 种子沿用普通基因的两列起点，各自按文字收尾。过宽时交回 GridPair 折行。
+            if (plant)
+            {
+                PercentChip trait = PercentOf(c, first, true, strip);
+                if (trait == null || first.AtValue || first.Label != null) return false;
+                float value = ValueX(c);
+                px = Mathf.Min(px, c.Gap * 0.75f);
+                float right = value + trait.NumberWidth + px;
+                if (right + (trait.Detail.Length == 0 ? 0f : c.Gap + 2f * size) > trait.Right + 1f) return false;
+                float height = LineH(c);
+                Solid(c, trait.Wash, x - px, y, trait.NameWidth + 2f * px, height);
+                Solid(c, trait.Wash, value - px, y, trait.NumberWidth + 2f * px, height);
+                height = Mathf.Max(height, GridText(c, trait.Name, size, x, y));
+                height = Mathf.Max(height, GridText(c, trait.Number, size, value, y));
+                if (trait.Detail.Length > 0) height = Mathf.Max(height, GridText(c, trait.Detail, size, right + c.Gap, y, trait.Right));
+                if (trait.Note.Length > 0) height = Mathf.Max(height, GridText(c, trait.Note, size, trait.Right + 2f * c.Gap, y));
+                y += height + RowGap(c);
+                return true;
+            }
+            float names = 0f, numbers = 0f, limit = c.W - c.Pad;
+            List<PercentChip> chips = null;
+            for (int j = i; j < plan.Items.Count; j++)
+            {
+                PlanItem item = plan.Items[j];
+                if (item.Kind != first.Kind || item.AtValue != first.AtValue || (j > i && item.Label != null)) break;
+                PercentChip chip = PercentOf(c, item, false, strip);
+                if (chip == null) break;
+                bool large = chip.NameWidth > LabelCap(c) || chip.NumberWidth > 5f * size;
+                if (large && j > i) break;
+                float nw = Mathf.Max(names, chip.NameWidth), pw = Mathf.Max(numbers, chip.NumberWidth);
+                limit = Mathf.Min(limit, chip.Right - px - (chip.Detail.Length == 0 ? 0f : c.Gap + 2f * size));
+                if (x + nw + c.Gap + pw > limit) break;
+                if (chips == null) chips = new List<PercentChip>();
+                chips.Add(chip);
+                names = nw;
+                numbers = pw;
+                if (large) break;
+            }
+            if (chips == null) return false;
+            float end = x + names + c.Gap + numbers;
+            for (int k = 0; k < chips.Count; k++)
+            {
+                PercentChip chip = chips[k];
+                if (k > 0 && plan.Items[i + k].Break) Split(c, y);
+                float h = LineH(c);
+                if (k == 0 && first.Label != null) h = Mathf.Max(h, GridLabel(c, InkRich(first.Label.Label, InkSoft), y));
+                Solid(c, chip.Wash, x - px, y, end - x + 2f * px, LineH(c));
+                h = Mathf.Max(h, GridText(c, chip.Name, size, x, y));
+                h = Mathf.Max(h, GridText(c, chip.Number, size, end - chip.NumberWidth, y));
+                if (chip.Detail.Length > 0) h = Mathf.Max(h, GridText(c, chip.Detail, size, end + px + c.Gap, y, chip.Right));
+                if (chip.Note.Length > 0) h = Mathf.Max(h, GridText(c, chip.Note, size, chip.Right + 2f * c.Gap, y));
+                y += h + RowGap(c);
+            }
+            i += chips.Count - 1;
+            return true;
+        }
+
         private static float ChipFont(Ctx c) { return c.F * 0.8f; }
 
         private static string ChipText(Effect e)
         {
-            return e.Name + " " + (e.Negative ? Tint(e.Percent, FlagRed) : e.Percent);
+            return e.Name + " " + e.Percent;
         }
 
         private static float EffectChipWidth(Ctx c, Effect e)
@@ -1058,15 +1265,22 @@ namespace SectionedTooltips
         }
 
         /// 标签画在它的底色上，在 lineH 高的行里垂直居中；标签本身更高时顶对齐，避免压到上一行。返回占用高度。
-        private static float EffectChip(Ctx c, Effect e, float x, float y, float lineH)
+        private static float EffectChip(Ctx c, Effect e, float x, float y, float lineH, float column = 0f)
         {
             Color wash, ink;
-            Wash(EffectHue(e.Name), out wash, out ink);
-            TextMeshProUGUI chip = Text(c, ChipFont(c), ChipText(e), ink, 0f);
+            Wash(EffectHue(e.Percent), out wash, out ink);
+            TextMeshProUGUI chip = Text(c, ChipFont(c), column > 0f ? e.Name : ChipText(e), ink, 0f);
             Vector2 cs = chip.rectTransform.sizeDelta;
             float px = 3f * c.U, py = c.U, chipH = cs.y + 2f * py;
             float cy = y + Mathf.Max(0f, Mathf.Round((lineH - chipH) / 2f));
-            Solid(c, wash, x, cy, cs.x + 2f * px, chipH);
+            if (column > 0f)
+            {
+                TextMeshProUGUI number = Text(c, ChipFont(c), e.Percent, ink, 0f);
+                chipH = Mathf.Max(chipH, number.rectTransform.sizeDelta.y + 2f * py);
+                cy = y + Mathf.Max(0f, Mathf.Round((lineH - chipH) / 2f));
+                Ui.Move(number.rectTransform, x + column - px - number.rectTransform.sizeDelta.x, cy + py);
+            }
+            Solid(c, wash, x, cy, column > 0f ? column : cs.x + 2f * px, chipH);
             Ui.Move(chip.rectTransform, x + px, cy + py);
             return Mathf.Max(lineH, chipH);
         }
@@ -1077,11 +1291,9 @@ namespace SectionedTooltips
             float lh = LineH(c), left = ValueX(c), right = c.W - c.Pad;
             float h = Mathf.Max(lh, GridLabel(c, label, y));
             bool bare = true;
-            float col = 0f;
             for (int k = 0; k < run.Count; k++)
             {
                 if (run[k].Main.Length > 0 || run[k].Notes.Count > 0) bare = false;
-                col = Mathf.Max(col, EffectChipWidth(c, run[k]));
             }
             if (bare)
             {
@@ -1100,11 +1312,23 @@ namespace SectionedTooltips
                 }
                 return Mathf.Max(top + h, y + rowH) + RowGap(c);
             }
-            float tx = left + col + c.Gap;
-            bool stack = right - tx < RowSize(c) * 3f;
+            float names = 0f, numbers = 0f;
             for (int k = 0; k < run.Count; k++)
             {
-                float ch = EffectChip(c, run[k], left, y, lh);
+                float nw = c.Measure(run[k].Name, ChipFont(c)), pw = c.Measure(run[k].Percent, ChipFont(c));
+                if (nw > LabelCap(c) || pw > 5f * ChipFont(c)) continue;
+                names = Mathf.Max(names, nw);
+                numbers = Mathf.Max(numbers, pw);
+            }
+            float col = names + c.Gap + numbers + 6f * c.U;
+            for (int k = 0; k < run.Count; k++)
+            {
+                bool single = col > right - left || c.Measure(run[k].Name, ChipFont(c)) > LabelCap(c)
+                    || c.Measure(run[k].Percent, ChipFont(c)) > 5f * ChipFont(c);
+                float width = single ? EffectChipWidth(c, run[k]) : col;
+                float tx = left + width + c.Gap;
+                bool stack = right - tx < RowSize(c) * 3f;
+                float ch = EffectChip(c, run[k], left, y, lh, single ? 0f : width);
                 string text = EffectText(run[k]);
                 float rowH = k == 0 ? Mathf.Max(h, ch) : ch;
                 if (text.Length > 0)

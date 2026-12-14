@@ -70,6 +70,8 @@ namespace SectionedTooltips
                 // 模组的状态和词条是句子，不是“标签: 数值”：词条描述里的冒号会被切成两半。
                 Row row = MakeRow(l, maxLabel, l.Key != Sections.Module);
                 string key = l.Key;
+                if (key == Sections.Machine || key == Sections.Module)
+                    row.EffectBullet = l.Plain.TrimStart().StartsWith("-", StringComparison.Ordinal);
                 if (key == Sections.Dev) key = Sections.Info;
                 // 写在价格旁边的标记（“已上锁”之类）放在名字下面更好读。
                 if (key == Sections.Value && !row.IsPair) key = Sections.Title;
